@@ -3,7 +3,7 @@
 import re
 
 _PRERELEASE = frozenset(
-    ("alpha", "beta", "canary", "dev", "nightly", "pre", "preview", "rc", "snapshot")
+    "alpha beta canary dev eap milestone next nightly pre preview rc snapshot".split()
 )
 # The last group is the digit that follows a word directly, if there is one.
 _PART = re.compile(r"([0-9]+)|([a-z]+)(?=([0-9])?)")
@@ -18,8 +18,7 @@ def sort_key(version: str) -> Key:
     3.8.
     """
     parts = []
-    text = re.sub(r"^v(?=[0-9])", "", version.lower())
-    for number, word, digit in _PART.findall(text):
+    for number, word, digit in _PART.findall(without_v(version.lower())):
         if number:
             parts.append((3, int(number), ""))
         elif word in _PRERELEASE or (word in ("a", "b") and digit):
@@ -28,3 +27,18 @@ def sort_key(version: str) -> Key:
             parts.append((2, 0, word))
     # The end sorts after a prerelease and before anything else.
     return (*parts, (1, 0, ""))
+
+
+def is_prerelease(key: Key) -> bool:
+    return any(kind == 0 for kind, _, _ in key)
+
+
+def without_v(version: str) -> str:
+    return re.sub(r"^v(?=[0-9])", "", version)
+
+
+def without_revision(name: str, version: str) -> str:
+    """Leave out the revision that Homebrew appends to the version of a formula."""
+    if name.startswith("formula:"):
+        return re.sub(r"_[0-9]+$", "", version)
+    return version

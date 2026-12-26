@@ -11,8 +11,15 @@ from pathlib import Path
 from typing import Any
 from xml.parsers.expat import ExpatError
 
+# Every command imports this module, but only record reads the versions.
+lazy from concurrent.futures import ThreadPoolExecutor
+
+from bumpnotes import commands
+
 APPLICATIONS = Path("/Applications")
 TIMEOUT = 60
+# How a repository on GitHub is written, as a regular expression.
+REPOSITORY = r"[\w.-]+/[\w.-]+"
 
 # What is known about one item, as it is stored in a record. A key that is
 # missing, unlike one that is None, was not read this time.
@@ -31,26 +38,42 @@ class Reading:
     # The kinds, such as "mise", of which nothing could be read.
     failed: set[str] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
+    # Whether brew and mise did all they were asked. An item that is only
+    # undetermined does not count against it.
+    complete: bool = True
 
 
 def read_installed() -> Reading:
     reading = Reading()
-    for kinds, read in ((("formula", "cask"), _read_brew), (("mise",), _read_mise)):
-        # Apart from the main reading, so that a failure halfway leaves nothing.
-        part = Reading()
-        try:
-            read(part)
-            _check_versions(part)
-        except ReadError as error:
-            part = Reading(failed=set(kinds), warnings=[str(error)])
-        except (AttributeError, LookupError, TypeError) as error:
-            warning = f"unexpected output for {' and '.join(kinds)}: {error!r}"
-            part = Reading(failed=set(kinds), warnings=[warning])
+    with ThreadPoolExecutor() as pool:
+        brew = pool.submit(_read, ("formula", "cask"), _read_brew)
+        mise = pool.submit(_read, ("mise",), _read_mise)
+    for part in (brew.result(), mise.result()):
         reading.items |= part.items
         reading.undetermined |= part.undetermined
         reading.failed |= part.failed
         reading.warnings += part.warnings
+        reading.complete &= part.complete
     return reading
+
+
+def _read(kinds: tuple[str, ...], read: Callable[[Reading], None]) -> Reading:
+    """Read these kinds on their own, so that a failure halfway leaves nothing."""
+    reading = Reading()
+    try:
+        read(reading)
+        reading.items = {
+            name: item
+            for name, item in reading.items.items()
+            if item["version"] != "latest"
+        }
+        _check_versions(reading)
+        return reading
+    except ReadError as error:
+        warning = str(error)
+    except (AttributeError, LookupError, TypeError) as error:
+        warning = f"unexpected output for {' and '.join(kinds)}: {error!r}"
+    return Reading(failed=set(kinds), warnings=[warning], complete=False)
 
 
 def _check_versions(reading: Reading) -> None:
@@ -87,16 +110,12 @@ def _environment() -> dict[str, str]:
 def _output(*command: str) -> str:
     name = " ".join(command)
     try:
-        result = subprocess.run(
+        result = commands.run(
             command,
+            timeout=TIMEOUT,
             # A project's own mise.toml would change what mise lists.
             cwd=Path.home(),
             env=_environment(),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ReadError(f"could not run {name}: {error}") from error
@@ -115,73 +134,78 @@ def _json(*command: str) -> Any:
 
 
 def _read_brew(reading: Reading) -> None:
-    listed = _json("brew", "list", "--versions", "--json")
+    with ThreadPoolExecutor(1) as pool:
+        metadata = pool.submit(_json, "brew", "info", "--installed", "--json=v2")
+        listed = _json("brew", "list", "--versions", "--json")
     formulae: dict[str, Any] = {}
     casks: dict[str, Any] = {}
     try:
-        info = _json("brew", "info", "--installed", "--json=v2")
+        info = metadata.result()
         formulae = {formula["name"]: formula for formula in info["formulae"]}
         casks = {cask["token"]: cask for cask in info["casks"]}
     except ReadError as error:
         reading.warnings.append(str(error))
+        reading.complete = False
 
     for entry in _list(listed["formulae"]):
         name = f"formula:{entry['name']}"
-        version = entry["linked_version"] or entry["optlinked_version"]
-        if version is None:
+        try:
+            reading.items[name] = _formula(entry, formulae.get(entry["name"]))
+        except ReadError:
             reading.undetermined.add(name)
-            continue
-        reading.items[name] = {"version": version}
-        if formula := formulae.get(entry["name"]):
-            urls = formula["urls"]
-            reading.items[name] |= {
-                "dependency": not any(
-                    keg["installed_on_request"] for keg in formula["installed"]
-                ),
-                **_links(
-                    formula["homepage"],
-                    (urls.get("stable") or {}).get("url"),
-                    (urls.get("head") or {}).get("url"),
-                ),
-            }
-
     for entry in _list(listed["casks"]):
-        if "latest" in entry["versions"]:
+        if entry["versions"] == ["latest"]:
             continue
         name = f"cask:{entry['token']}"
         try:
-            # Without the metadata, it is unknown whether the cask updates
-            # itself, and so whether the version from brew is the right one.
-            # The list alone also leaves open which of several versions it is.
-            if (cask := casks.get(entry["token"])) is None:
-                raise ReadError("no metadata")
-            self_updating = bool(cask["auto_updates"] or cask["token"] in _READERS)
-            version, build = (
-                _app_or_command_version(cask)
-                if self_updating
-                else (cask["installed"], None)
-            )
-            if version is None:
-                raise ReadError("no version")
+            reading.items[name] = _cask(casks.get(entry["token"]))
         except ReadError:
             reading.undetermined.add(name)
-            continue
-        reading.items[name] = {
-            "version": version,
-            "build": build,
-            "self_updating": self_updating,
-            **_links(cask["homepage"], cask["url"]),
-        }
 
 
-def _app_or_command_version(cask: dict[str, Any]) -> tuple[str, str | None]:
-    """Give the display version and the build."""
-    if read := _READERS.get(cask["token"]):
-        return read()
-    # brew takes these from the Info.plist of the installed app.
-    if not cask["bundle_short_version"]:
-        raise ReadError("no app")
-    return cask["bundle_short_version"], cask["bundle_version"]
+def _formula(listed: dict[str, Any], info: dict[str, Any] | None) -> Item:
+    version = listed["linked_version"] or listed["optlinked_version"]
+    if version is None:
+        raise ReadError("no version")
+    if info is None:
+        return {"version": version}
+    urls = info["urls"]
+    return {
+        "version": version,
+        "dependency": not any(keg["installed_on_request"] for keg in info["installed"]),
+        **_links(
+            info["homepage"],
+            (urls.get("stable") or {}).get("url"),
+            (urls.get("head") or {}).get("url"),
+        ),
+    }
+
+
+def _cask(info: dict[str, Any] | None) -> Item:
+    # Without the metadata, it is unknown whether the cask updates itself, and
+    # so whether the version from brew is the right one. The list alone also
+    # leaves open which of several versions it is.
+    if info is None:
+        raise ReadError("no metadata")
+    version, build, self_updating = _cask_version(info)
+    if version is None:
+        raise ReadError("no version")
+    return {
+        "version": version,
+        "build": build,
+        "self_updating": self_updating,
+        **_links(info["homepage"], info["url"]),
+    }
+
+
+def _cask_version(info: dict[str, Any]) -> tuple[str | None, str | None, bool]:
+    """Give the display version, the build, and whether the cask updates itself."""
+    if read := _READERS.get(info["token"]):
+        return *read(), True
+    if info["auto_updates"]:
+        # brew takes these from the Info.plist of the installed app.
+        return info["bundle_short_version"] or None, info["bundle_version"], True
+    return info["installed"], None, False
 
 
 def _app_version(app: str) -> tuple[str, str | None]:
@@ -207,11 +231,11 @@ _READERS: dict[str, Callable[[], tuple[str, str | None]]] = {
 }
 
 
-def _links(homepage: str | None, *urls: str | None) -> Item:
+def _links(homepage: str | None, download: str | None, head: str | None = None) -> Item:
     """Give the homepage and the first GitHub repository among the URLs."""
-    pattern = r"https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)"
+    pattern = rf"https?://(?:www\.)?github\.com/({REPOSITORY})"
     # The download comes first: that is where the releases are.
-    for url in (*urls[:1], homepage, *urls[1:]):
+    for url in (download, homepage, head):
         if url and (match := re.match(pattern, url)):
             repository = match[1].removesuffix(".git")
             return {"homepage": homepage, "repository": repository}

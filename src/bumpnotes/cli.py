@@ -1,11 +1,21 @@
 """The bumpnotes command."""
 
 import argparse
+import os
 import sys
 from collections import Counter
+from datetime import datetime
+lazy from concurrent.futures import ThreadPoolExecutor
 
-from bumpnotes import history, updates
+from bumpnotes import display, history, updates
 from bumpnotes.installed import Item, read_installed
+
+# Only fetch needs these, and the other commands start faster without them.
+lazy from bumpnotes import cache, sources
+lazy from bumpnotes.releases import Release, Result
+
+# How many repositories to ask for releases at once.
+WORKERS = 8
 
 
 def main() -> int:
@@ -33,22 +43,49 @@ def main() -> int:
         help="also show formulae that are installed only as dependencies",
     )
     list_.set_defaults(run=_list)
-    arguments = parser.parse_args()
+    fetch = commands.add_parser(
+        "fetch", help="fetch the release notes for the recorded updates"
+    )
+    fetch.add_argument(
+        "numbers",
+        nargs="*",
+        type=_positive,
+        metavar="NUMBER",
+        help="an update, as numbered by list"
+        " (default: the latest ones, without dependencies)",
+    )
+    fetch.set_defaults(run=_fetch)
     try:
-        return arguments.run(arguments)
-    except (OSError, history.HistoryError) as error:
+        try:
+            arguments = parser.parse_args()
+            return arguments.run(arguments)
+        finally:
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        # Whatever read the output, such as head, has seen enough. Python would
+        # complain when it flushes the rest at the end.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    except (
+        OSError,
+        history.HistoryError,
+        updates.UnknownNumberError,
+        sources.SourcesError,
+    ) as error:
         _warn(str(error))
         return 1
 
 
 def _positive(text: str) -> int:
-    if not (text.isdecimal() and int(text)):
-        raise argparse.ArgumentTypeError(f"{text!r} is not a positive number")
-    return int(text)
+    if text.isdecimal() and (number := int(text)):
+        return number
+    raise argparse.ArgumentTypeError(f"{text!r} is not a positive number")
 
 
 def _warn(message: str) -> None:
-    print(f"bumpnotes: {message}", file=sys.stderr)
+    print(f"bumpnotes: {display.clean(message)}", file=sys.stderr)
 
 
 def _record(_: argparse.Namespace) -> int:
@@ -60,10 +97,6 @@ def _record(_: argparse.Namespace) -> int:
             _warn(warning)
         if not reading.items:
             _warn("no version could be read, so nothing was recorded")
-            return 1
-        if last is None and reading.warnings:
-            # What is missing now would look newly installed the next time.
-            _warn("the first record has to be complete, so nothing was recorded")
             return 1
         record = history.next_record(last, reading)
         if record:
@@ -87,50 +120,114 @@ def _record(_: argparse.Namespace) -> int:
 def _list(arguments: argparse.Namespace) -> int:
     runs = updates.read_runs(history.state_directory())
     blocks = []
-    for run in updates.latest(runs, arguments.number):
-        shown = [
-            update for update in run.updates if arguments.all or not update.dependency
-        ]
+    digits = width = 0
+    for run in updates.since(runs, arguments.number):
+        shown = run.updates if arguments.all else run.requested
+        rows = []
+        for update in shown:
+            source, _, name = update.name.partition(":")
+            rows.append((update.number, source, name, _change(update)))
+            digits = max(digits, len(str(update.number)))
+            width = max(width, len(name))
         counts = []
         if hidden := len(run.updates) - len(shown):
             counts.append(f"{_count(hidden, 'dependency change')} hidden")
         if run.revisions:
             counts.append(_count(run.revisions, "revision"))
-        if shown or counts:
-            blocks.append((run.time, shown, ", ".join(counts)))
+        if rows or counts:
+            blocks.append((run.time, rows, ", ".join(counts)))
     if not blocks:
         print("No updates recorded yet.")
         return 0
 
-    listed = [update for _, shown, _ in blocks for update in shown]
-    digits = max((len(str(update.number)) for update in listed), default=0)
-    width = max((len(_split(update)[1]) for update in listed), default=0)
-    for index, (time, shown, counts) in enumerate(blocks):
+    for index, (time, rows, counts) in enumerate(blocks):
         if index:
             print()
-        print(f"{time.astimezone():%Y-%m-%d %H:%M}")
-        for update in shown:
-            source, name = _split(update)
-            old, new = _versions(update)
-            print(
-                f"  {update.number:>{digits}}  {source:<7}  {name:<{width}}"
-                f"  {old} → {new}{_notes(update)}"
-            )
+        print(_minute(time))
+        for number, source, name, change in rows:
+            row = f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
+            print(display.clean(row))
         if counts:
             print(f"  {'':{digits}}  {counts}")
     return 0
+
+
+def _fetch(arguments: argparse.Namespace) -> int:
+    runs = updates.read_runs(history.state_directory())
+    if arguments.numbers:
+        chosen = updates.find(runs, arguments.numbers)
+        blocks = []
+    elif run := updates.latest(runs):
+        chosen = run.requested
+        blocks = [_minute(run.time)]
+    else:
+        print("No updates to fetch.")
+        return 0
+
+    own = sources.read_own()
+    found = [(update, sources.find(own, update)) for update in chosen]
+    # Several items can come from one release, such as the fonts of a project.
+    results = _fetch_all({source.key for _, source in found if source.key})
+    status = 0
+    for update, source in found:
+        if source.key:
+            result = results[source.key]
+        elif source.url:
+            result = Result("link only")
+        else:
+            result = Result("not found", reason="no source")
+        if result.status == "failed" or result.stale:
+            status = 1
+        blocks.append(_heading(update, source, result))
+        blocks += (_notes(release) for release in result.releases)
+    return display.show("\n\n".join(blocks)) or status
+
+
+def _fetch_all(keys: set[sources.Key]) -> dict[sources.Key, Result]:
+    pool = ThreadPoolExecutor(WORKERS)
+    try:
+        fetched = pool.map(lambda key: cache.fetch(*key), keys)
+        return dict(zip(keys, fetched, strict=True))
+    finally:
+        # Do not go on with the rest after Ctrl-C.
+        pool.shutdown(cancel_futures=True)
+
+
+def _heading(update: updates.Update, source: sources.Source, result: Result) -> str:
+    title = f"━━ {update.number}  {update.name}  {_change(update)}"
+    if result.releases:
+        notes = ["partial"] if result.status == "partial" else []
+        if result.stale:
+            notes.append(f"cached {result.stale.astimezone():%Y-%m-%d}")
+            notes.append(f"refresh failed: {result.reason}")
+        outcome = _count(len(result.releases), "release")
+        outcome += f" ({', '.join(notes)})" if notes else ""
+    elif result.status == "failed":
+        outcome = f"failed: {result.reason}"
+    else:
+        outcome = result.status + (f" ({result.reason})" if result.reason else "")
+    url = result.releases[0].url if result.releases else source.url
+    return f"{title}\n   {_line(outcome)}" + (f"  {_line(url)}" if url else "")
+
+
+def _notes(release: Release) -> str:
+    text = release.text.strip() or "(no text)"
+    return f"── {_line(release.tag)}  {release.date}\n{text}"
+
+
+def _line(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _count(count: int, noun: str) -> str:
     return f"{count} {noun}{'s' if count > 1 else ''}"
 
 
-def _split(update: updates.Update) -> tuple[str, str]:
-    source, _, name = update.name.partition(":")
-    return source, name
+def _minute(time: datetime) -> str:
+    return f"{time.astimezone():%Y-%m-%d %H:%M}"
 
 
-def _versions(update: updates.Update) -> tuple[str, str]:
+def _change(update: updates.Update) -> str:
     """Give both versions, with the builds when only those tell them apart."""
 
     def text(item: Item) -> str:
@@ -138,13 +235,10 @@ def _versions(update: updates.Update) -> tuple[str, str]:
         return f"{item['version']} ({build})" if build else item["version"]
 
     same = update.old["version"] == update.new["version"]
-    return text(update.old), text(update.new)
-
-
-def _notes(update: updates.Update) -> str:
     notes = []
     if update.kind == "downgrade":
         notes.append("downgrade")
     if update.dependency:
         notes.append("dependency")
-    return f"  ({', '.join(notes)})" if notes else ""
+    change = f"{text(update.old)} → {text(update.new)}"
+    return change + (f"  ({', '.join(notes)})" if notes else "")

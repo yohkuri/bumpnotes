@@ -3,15 +3,15 @@
 import fcntl
 import json
 import os
-import re
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from bumpnotes import paths
 from bumpnotes.installed import Item, Reading
-from bumpnotes.versions import sort_key
+from bumpnotes.versions import sort_key, without_revision
 
 FORMAT = 1
 
@@ -19,12 +19,11 @@ type Record = dict[str, Any]
 
 
 class HistoryError(Exception):
-    """The recorded history cannot be used."""
+    """The recorded history cannot be used, or not be started."""
 
 
 def state_directory() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(base) / "bumpnotes"
+    return paths.directory("XDG_STATE_HOME", ".local/state")
 
 
 @contextmanager
@@ -37,22 +36,23 @@ def locked(directory: Path) -> Generator[None]:
 
 
 def load_last(directory: Path) -> Record | None:
-    path = max(_paths(directory), default=None)
+    path = max(_files(directory), default=None)
     return _load(path) if path else None
 
 
-def load_all(directory: Path) -> list[Record]:
-    """Give every record, oldest first."""
+def load_all(directory: Path) -> Iterator[Record]:
+    """Give every record, oldest first, without keeping them all in memory."""
     try:
-        paths = sorted(_paths(directory))
+        files = sorted(_files(directory))
     except FileNotFoundError:
-        return []
-    return [_load(path) for path in paths]
+        return
+    for path in files:
+        yield _load(path)
 
 
-def _paths(directory: Path) -> list[Path]:
+def _files(directory: Path) -> Iterable[Path]:
     # Not glob(), which would take a directory it cannot read for an empty one.
-    return [path for path in directory.iterdir() if path.suffix == ".json"]
+    return (path for path in directory.iterdir() if path.suffix == ".json")
 
 
 def _load(path: Path) -> Record:
@@ -68,6 +68,11 @@ def _load(path: Path) -> Record:
 
 def next_record(last: Record | None, reading: Reading) -> Record | None:
     """Give the record to write, or None when nothing changed."""
+    if last is None and not reading.complete:
+        # What is missing now would look newly installed the next time.
+        raise HistoryError(
+            "the first record has to be complete, so nothing was recorded"
+        )
     before: dict[str, Item] = last["items"] if last else {}
     # What was not read this time, such as the metadata, stays as it was.
     items = {name: before.get(name, {}) | new for name, new in reading.items.items()}
@@ -80,9 +85,13 @@ def next_record(last: Record | None, reading: Reading) -> Record | None:
     changes = _changes(before, items) if last else []
     if last and not changes:
         return None
+    time = datetime.now(UTC)
+    if last:
+        # The records have to stay in order, even when the clock was set back.
+        time = max(time, datetime.fromisoformat(last["time"]) + timedelta.resolution)
     return {
         "format": FORMAT,
-        "time": datetime.now(UTC).isoformat(),
+        "time": time.isoformat(),
         "changes": changes,
         "undetermined": sorted(kept),
         "items": dict(sorted(items.items())),
@@ -104,12 +113,12 @@ def save(directory: Path, record: Record) -> None:
 
 def _changes(before: dict[str, Item], after: dict[str, Item]) -> list[Record]:
     changes = []
-    for name in sorted(before.keys() | after.keys()):
+    for name in before.keys() | after.keys():
         old, new = _version(before.get(name)), _version(after.get(name))
         if old != new:
             kind = _kind(name, old, new)
             changes.append({"item": name, "kind": kind, "old": old, "new": new})
-    return changes
+    return sorted(changes, key=lambda change: change["item"])
 
 
 def _version(item: Item | None) -> Item | None:
@@ -121,15 +130,14 @@ def _kind(name: str, old: Item | None, new: Item | None) -> str:
         return "addition"
     if new is None:
         return "removal"
-    before, after = _order(name, old), _order(name, new)
+    # Without the revision, 1.0.1 follows 1.0_2.
+    before = without_revision(name, old["version"])
+    after = without_revision(name, new["version"])
     if name.startswith("formula:") and before == after:
         return "revision"
-    return "downgrade" if after < before else "upgrade"
+    older = _order(after, new["build"]) < _order(before, old["build"])
+    return "downgrade" if older else "upgrade"
 
 
-def _order(name: str, item: Item) -> tuple[Any, ...]:
-    version = item["version"]
-    if name.startswith("formula:"):
-        # Leave out the revision that Homebrew appends: 1.0.1 follows 1.0_2.
-        version = re.sub(r"_[0-9]+$", "", version)
-    return sort_key(version), sort_key(item["build"] or "")
+def _order(version: str, build: str | None) -> tuple[Any, ...]:
+    return sort_key(version), sort_key(build or "")
