@@ -110,10 +110,10 @@ def select(nodes: list[Node], old: str, new: str) -> list[Node]:
     candidates = []
     for node in nodes:
         version = _version(node["tagName"], prefix)
-        # Different spellings can have the same key, so the key alone does not
-        # tell that this is the new version.
-        is_new = version == new
-        if is_new or version[:1].isdigit():
+        if version:
+            # Different spellings can have the same key, so the key alone does
+            # not tell that this is the new version.
+            is_new = version == new
             key = sort_key(version)
             # Not every project sets the flag on GitHub.
             prerelease = node["isPrerelease"] or is_prerelease(key)

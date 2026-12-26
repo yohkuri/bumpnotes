@@ -3,7 +3,7 @@
 import re
 
 _PRERELEASE = frozenset(
-    ("alpha", "beta", "canary", "dev", "nightly", "pre", "preview", "rc", "snapshot")
+    "alpha beta canary dev eap milestone next nightly pre preview rc snapshot".split()
 )
 # The last group is the digit that follows a word directly, if there is one.
 _PART = re.compile(r"([0-9]+)|([a-z]+)(?=([0-9])?)")

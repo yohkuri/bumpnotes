@@ -4,9 +4,9 @@ import json
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote
 
 from bumpnotes import paths, releases
 from bumpnotes.releases import Release, Result
@@ -19,8 +19,11 @@ LIFETIME = timedelta(days=1)
 
 def fetch(repository: str, old: str, new: str) -> Result:
     """Give the releases from the cache, or from GitHub if that is too old."""
-    name = quote(f"{repository}@{old}..{new}", safe="@")
-    path = paths.directory("XDG_CACHE_HOME", ".cache") / f"{name}.json"
+    # Versions can differ only in case, which the names of files often ignore.
+    name = sha256(f"{repository} {old} {new}".encode()).hexdigest()
+    # Apart from the records, which can be in the same directory.
+    directory = paths.directory("XDG_CACHE_HOME", ".cache") / "releases"
+    path = directory / f"{name}.json"
     now = datetime.now(UTC)
     time, before = _load(path) or (now, None)
     if before and timedelta(0) <= now - time < LIFETIME:
@@ -28,20 +31,23 @@ def fetch(repository: str, old: str, new: str) -> Result:
     result = releases.fetch(repository, old, new)
     if before and result.status == "failed":
         return replace(before, reason=result.reason, stale=time)
-    if result.releases:
-        # Without the cache, it only takes longer the next time.
-        with suppress(OSError):
+    # Without the cache, it only takes longer the next time.
+    with suppress(OSError):
+        if result.releases:
             _save(path, now, result)
+        else:
+            path.unlink(missing_ok=True)
     return result
 
 
 def _load(path: Path) -> tuple[datetime, Result] | None:
     try:
         entry = json.loads(path.read_bytes())
-        if entry["format"] != FORMAT:
+        if entry["format"] != FORMAT or not entry["releases"]:
             return None
         chosen = [Release(**release) for release in entry["releases"]]
-        return datetime.fromisoformat(entry["time"]), Result(entry["status"], chosen)
+        time = datetime.fromisoformat(entry["time"]).astimezone(UTC)
+        return time, Result(entry["status"], chosen)
     except OSError, LookupError, TypeError, ValueError:
         # It can be fetched again.
         return None

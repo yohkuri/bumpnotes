@@ -132,9 +132,18 @@ class RecordTest(CommandTest):
                 ),
                 formula("library", "2.0_1", linked=False, on_request=False),
             ],
-            [cask("app", "3.0,42"), cask("font", "latest")],
+            [
+                cask("app", "3.0,42"),
+                cask("font", "latest"),
+                cask("left", "latest", others=["1.0"]),
+            ],
         )
-        self.mise({"python": tool(("3.14", "3.14.1"), ("3.15", "3.15.0"))})
+        self.mise(
+            {
+                "python": tool(("3.14", "3.14.1"), ("3.15", "3.15.0")),
+                "other": tool(("latest", "latest")),
+            }
+        )
         self.assertIn("Recorded 6 items", self.record())
         self.assertEqual(
             self.versions(),
@@ -200,6 +209,7 @@ class RecordTest(CommandTest):
                 formula("to-revision", "1.0.1"),
                 formula("gone", "1.0"),
                 formula("same", "1.0"),
+                formula("respelled", "1.2-3"),
             ]
         )
         self.record()
@@ -211,6 +221,7 @@ class RecordTest(CommandTest):
                 formula("past-revision", "1.0.1"),
                 formula("to-revision", "1.0_2"),
                 formula("same", "1.0"),
+                formula("respelled", "1.2.3"),
                 formula("new", "1.0"),
             ]
         )
@@ -222,12 +233,13 @@ class RecordTest(CommandTest):
                 "formula:gone": ("removal", "1.0", None),
                 "formula:new": ("addition", None, "1.0"),
                 "formula:past-revision": ("upgrade", "1.0_2", "1.0.1"),
+                "formula:respelled": ("upgrade", "1.2-3", "1.2.3"),
                 "formula:revised": ("revision", "1.0", "1.0_2"),
                 "formula:to-revision": ("downgrade", "1.0.1", "1.0_2"),
                 "formula:up": ("upgrade", "1.9", "1.10_1"),
             },
         )
-        self.assertIn("2 upgrades", output)
+        self.assertIn("3 upgrades", output)
 
     def test_reads_the_app_of_a_cask_that_updates_itself(self):
         self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])
@@ -249,6 +261,9 @@ class RecordTest(CommandTest):
         self.brew(casks=[cask("app", "1.10", others=["1.9", "1.9.upgrading"])])
         self.record()
         self.assertEqual(self.versions()["cask:app"], "1.10")
+        self.brew(casks=[cask("app", "1.11", others=["latest"])])
+        self.record()
+        self.assertEqual(self.changes(), {"cask:app": ("upgrade", "1.10", "1.11")})
 
     def test_ignores_versions_chosen_for_one_shell(self):
         self.env["MISE_NODE_VERSION"] = "24"
@@ -331,8 +346,8 @@ class RecordTest(CommandTest):
     def test_starts_only_from_a_complete_record(self):
         self.brew([formula("tool", "1.0")], info="exit 1")
         self.record(status=1, warning="has to be complete")
-        self.command("brew", "exit 1")
-        self.record(status=1, warning="has to be complete")
+        self.command("brew", "printf 'a\\033[31mb' >&2; exit 1")
+        self.record(status=1, warning="failed: ab\n")
         self.assertEqual(self.files(), [])
 
     def test_does_not_take_an_unreadable_history_for_a_first_run(self):
@@ -350,6 +365,17 @@ class RecordTest(CommandTest):
                 path.write_text(text)
                 self.record(status=1, warning=str(path))
                 self.assertEqual([file.read_text() for file in self.files()], [text])
+
+    def test_keeps_the_order_when_the_clock_was_set_back(self):
+        self.record()
+        record = {**self.last(), "time": "2126-01-02T03:04:05+00:00"}
+        self.files()[0].unlink()
+        history.save(self.state, record)
+        for version in ("1.1", "1.2"):
+            self.brew([formula("tool", version)])
+            self.record()
+        self.assertEqual(len(self.files()), 3)
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.1", "1.2")})
 
     def test_an_interrupted_write_leaves_the_last_record(self):
         self.record()

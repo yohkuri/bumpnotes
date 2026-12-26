@@ -57,6 +57,10 @@ class SelectTest(unittest.TestCase):
         tags = ["3.8a", "3.8", "3.7c", "3.7b", "3.7a"]
         self.assert_selected("3.8a 3.8 3.7c 3.7b", tags, "3.7a", "3.8a")
 
+    def test_takes_versions_that_start_with_letters(self):
+        tags = ["r3", "tip", "2.5", "r2", "r1"]
+        self.assert_selected("r3 r2", tags, "r1", "r3")
+
     def test_sorts_by_version(self):
         tags = ["v1.3", "v1.1.1", "v1.2", "v1.1"]
         self.assert_selected("v1.3 v1.2 v1.1.1", tags, "1.1", "1.3")
@@ -67,6 +71,7 @@ class SelectTest(unittest.TestCase):
     def test_keeps_to_the_prefix_of_the_new_version(self):
         tags = ["lib-v1.2", "tool-v1.2.1", "lib-v1.1", "tool-v1.1", "v1.1.5", "nightly"]
         self.assert_selected("tool-v1.2.1", tags, "1.1", "1.2.1")
+        self.assert_selected("tool-v1.2.1", ["tool-v1.2.1", "v1"], "nightly", "1.2.1")
 
     def test_does_not_mind_a_v_that_comes_or_goes(self):
         tags = ["v1.3", "1.2", "v1.1"]
@@ -195,6 +200,14 @@ class FetchTest(HistoryTest):
     def fetch(self, *numbers, **options):
         return self.bumpnotes("fetch", *numbers, **options)
 
+    def fetch_on_terminal(self, status=0):
+        terminal, output = pty.openpty()
+        self.addCleanup(os.close, terminal)
+        try:
+            self.fetch(1, status=status, stdout=output)
+        finally:
+            os.close(output)
+
     def outcomes(self, *numbers, status=0):
         """Give what is said about each update."""
         lines = self.fetch(*numbers, status=status).stdout.splitlines()
@@ -211,7 +224,7 @@ class FetchTest(HistoryTest):
 
     def cache_entry(self):
         """Give the only file in the cache, and what it holds."""
-        (path,) = (self.temp / "cache" / "bumpnotes").iterdir()
+        (path,) = (self.temp / "cache" / "bumpnotes" / "releases").iterdir()
         return path, json.loads(path.read_text())
 
     def age_cache(self, **age):
@@ -435,12 +448,42 @@ class FetchTest(HistoryTest):
         self.publish(*pages)
         self.assertTrue(self.outcome().startswith("2 releases  "))
 
+    def test_forgets_notes_that_are_no_longer_found(self):
+        self.update("formula:tool", "1", "2")
+        self.publish([release("2"), release("1")])
+        self.fetch(1)
+        self.age_cache(days=2)
+        self.publish([release("1")])
+        self.assertTrue(self.outcome().startswith("not found  "))
+        self.publish("gh: no network")
+        self.assertTrue(self.outcome(status=1).startswith("failed: gh: no network"))
+
+    def test_keeps_versions_apart_that_differ_only_in_case(self):
+        self.update("formula:tool", "1", "2-RC1")
+        self.update("formula:tool", "1", "2-rc1")
+        self.publish([release("2-rc1"), release("2-RC1"), release("1")])
+        self.assertIn("── 2-RC1 ", self.fetch(1).stdout)
+        self.assertIn("── 2-rc1 ", self.fetch(3).stdout)
+
+    def test_can_share_a_directory_with_the_records(self):
+        self.env["XDG_CACHE_HOME"] = self.env["XDG_STATE_HOME"]
+        self.update("formula:tool", "1", "2")
+        self.publish([release("2"), release("1")])
+        self.fetch(1)
+        self.assertTrue(self.outcome().startswith("1 release  "))
+
     def test_ignores_a_cache_it_cannot_use(self):
         self.update("formula:tool", "1", "2")
         self.publish([release("2"), release("1")])
         self.fetch(1)
         path, entry = self.cache_entry()
-        for text in ("{", "[]", json.dumps(entry | {"format": 0})):
+        for text in (
+            "{",
+            "[]",
+            json.dumps(entry | {"format": 0}),
+            json.dumps(entry | {"releases": []}),
+            json.dumps(entry | {"time": "2026-01-01T00:00:00"}),
+        ):
             with self.subTest(text=text):
                 self.calls()
                 path.write_text(text)
@@ -476,15 +519,12 @@ class FetchTest(HistoryTest):
             f"text = sys.stdin.buffer.read()\n"
             f"Path({str(shown)!r}).write_bytes(' '.join(sys.argv[1:]).encode() + text)\n",
         )
-        terminal, output = pty.openpty()
-        self.addCleanup(os.close, terminal)
-        try:
-            self.fetch(1, stdout=output)
-        finally:
-            os.close(output)
+        self.fetch_on_terminal()
         text = shown.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("--language=markdown --style=plain━━ 1 "), text)
         self.assertIn("\nab", text)
+        self.command("bat", "#!/bin/sh\nexit 3\n")
+        self.fetch_on_terminal(status=3)
         # Not into a pipe.
         shown.unlink()
         self.assertIn("\nab\n", self.fetch(1).stdout)
@@ -496,10 +536,12 @@ class FetchTest(HistoryTest):
         reader, writer = os.pipe()
         os.close(reader)
         try:
-            result = self.fetch(1, status=1, stdout=writer)
+            for argument in (1, "--help"):
+                with self.subTest(argument=argument):
+                    result = self.fetch(argument, status=1, stdout=writer)
+                    self.assertEqual(result.stderr, "")
         finally:
             os.close(writer)
-        self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

@@ -152,6 +152,11 @@ class ListTest(HistoryTest):
         self.install(formula_new=formula("1"))
         self.assert_list(["No updates recorded yet."])
 
+    def test_removes_what_controls_the_terminal(self):
+        self.install(cask_app=app("1"))
+        self.install(cask_app=app("2\x1b[31m\u202e"))
+        self.assert_list(["2026-01-03 05:00", "  1  cask     app  1 → 2"])
+
     def test_stops_at_an_old_record_it_cannot_read(self):
         # Leaving it out would shift the numbers of everything after it.
         for version in range(1, 5):

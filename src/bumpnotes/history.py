@@ -5,7 +5,7 @@ import json
 import os
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -85,9 +85,13 @@ def next_record(last: Record | None, reading: Reading) -> Record | None:
     changes = _changes(before, items) if last else []
     if last and not changes:
         return None
+    time = datetime.now(UTC)
+    if last:
+        # The records have to stay in order, even when the clock was set back.
+        time = max(time, datetime.fromisoformat(last["time"]) + timedelta.resolution)
     return {
         "format": FORMAT,
-        "time": datetime.now(UTC).isoformat(),
+        "time": time.isoformat(),
         "changes": changes,
         "undetermined": sorted(kept),
         "items": dict(sorted(items.items())),
@@ -126,13 +130,14 @@ def _kind(name: str, old: Item | None, new: Item | None) -> str:
         return "addition"
     if new is None:
         return "removal"
-    before, after = _order(name, old), _order(name, new)
+    # Without the revision, 1.0.1 follows 1.0_2.
+    before = without_revision(name, old["version"])
+    after = without_revision(name, new["version"])
     if name.startswith("formula:") and before == after:
         return "revision"
-    return "downgrade" if after < before else "upgrade"
+    older = _order(after, new["build"]) < _order(before, old["build"])
+    return "downgrade" if older else "upgrade"
 
 
-def _order(name: str, item: Item) -> tuple[Any, ...]:
-    # Without the revision, 1.0.1 follows 1.0_2.
-    version = without_revision(name, item["version"])
-    return sort_key(version), sort_key(item["build"] or "")
+def _order(version: str, build: str | None) -> tuple[Any, ...]:
+    return sort_key(version), sort_key(build or "")

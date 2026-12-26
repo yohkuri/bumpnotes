@@ -7,11 +7,11 @@ from collections import Counter
 from datetime import datetime
 lazy from concurrent.futures import ThreadPoolExecutor
 
-from bumpnotes import history, updates
+from bumpnotes import display, history, updates
 from bumpnotes.installed import Item, read_installed
 
 # Only fetch needs these, and the other commands start faster without them.
-lazy from bumpnotes import cache, display, sources
+lazy from bumpnotes import cache, sources
 lazy from bumpnotes.releases import Release, Result
 
 # How many repositories to ask for releases at once.
@@ -55,11 +55,12 @@ def main() -> int:
         " (default: the latest ones, without dependencies)",
     )
     fetch.set_defaults(run=_fetch)
-    arguments = parser.parse_args()
     try:
-        status = arguments.run(arguments)
-        sys.stdout.flush()
-        return status
+        try:
+            arguments = parser.parse_args()
+            return arguments.run(arguments)
+        finally:
+            sys.stdout.flush()
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:
@@ -84,7 +85,7 @@ def _positive(text: str) -> int:
 
 
 def _warn(message: str) -> None:
-    print(f"bumpnotes: {message}", file=sys.stderr)
+    print(f"bumpnotes: {display.clean(message)}", file=sys.stderr)
 
 
 def _record(_: argparse.Namespace) -> int:
@@ -144,7 +145,8 @@ def _list(arguments: argparse.Namespace) -> int:
             print()
         print(_minute(time))
         for number, source, name, change in rows:
-            print(f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}")
+            row = f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
+            print(display.clean(row))
         if counts:
             print(f"  {'':{digits}}  {counts}")
     return 0
@@ -178,8 +180,7 @@ def _fetch(arguments: argparse.Namespace) -> int:
             status = 1
         blocks.append(_heading(update, source, result))
         blocks += (_notes(release) for release in result.releases)
-    display.show("\n\n".join(blocks))
-    return status
+    return display.show("\n\n".join(blocks)) or status
 
 
 def _fetch_all(keys: set[sources.Key]) -> dict[sources.Key, Result]:

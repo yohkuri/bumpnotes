@@ -23,11 +23,14 @@ def clean(text: str) -> str:
     return _CONTROL.sub("", _ESCAPE_SEQUENCE.sub("", text))
 
 
-def show(text: str) -> None:
-    """Print Markdown, in a pager and with colors if bat is there."""
+def show(text: str) -> int:
+    """Print Markdown, in a pager and with colors if bat is there.
+
+    Give the exit status.
+    """
     text = clean(text)
     if sys.stdout.isatty() and shutil.which("bat"):
         command = ["bat", "--language=markdown", "--style=plain"]
-        subprocess.run(command, input=text, encoding="utf-8")
-    else:
-        print(text)
+        return subprocess.run(command, input=text, encoding="utf-8").returncode
+    print(text)
+    return 0

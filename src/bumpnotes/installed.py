@@ -62,6 +62,11 @@ def _read(kinds: tuple[str, ...], read: Callable[[Reading], None]) -> Reading:
     reading = Reading()
     try:
         read(reading)
+        reading.items = {
+            name: item
+            for name, item in reading.items.items()
+            if item["version"] != "latest"
+        }
         _check_versions(reading)
         return reading
     except ReadError as error:
@@ -149,7 +154,7 @@ def _read_brew(reading: Reading) -> None:
         except ReadError:
             reading.undetermined.add(name)
     for entry in _list(listed["casks"]):
-        if "latest" in entry["versions"]:
+        if entry["versions"] == ["latest"]:
             continue
         name = f"cask:{entry['token']}"
         try:

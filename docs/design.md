@@ -63,7 +63,8 @@ would look newly installed the next time.
   changes. The file is written under a temporary name and renamed into place, so
   the history and the baseline cannot disagree after an interruption.
 - Each file holds the version of its format. File names start with the time in
-  UTC and sort in that order, and the last one is the baseline.
+  UTC and sort in that order, and the last one is the baseline. After the clock
+  was set back, a record takes the time right after the one before it.
 - A run that finds no change writes nothing.
 - A lock, held from reading the baseline until the rename, keeps two runs apart.
 - It needs no network, and turns off Homebrew's automatic update and analytics
@@ -174,13 +175,15 @@ everything whose source is a page.
 
 Fetched and partial results are kept for a day, because release notes are still
 edited after they are published. When fetching them again fails, the old ones
-are shown and marked as such. The cache goes by the repository and the versions,
-not by the number of the update. It holds the text as it was written, so that a
-change to how text is cleaned also reaches what was fetched before.
+are shown and marked as such. When they are no longer found, they are dropped.
+The cache goes by the repository and the versions, not by the number of the
+update. It holds the text as it was written, so that a change to how text is
+cleaned also reaches what was fetched before.
 
 ## Showing text from outside
 
-Release notes are written by other people.
+Release notes are written by other people, and so are the versions and error
+messages that other commands give.
 
 - Control characters, terminal escape sequences and characters that change the
   direction of the text are removed before display, whether it goes to a
