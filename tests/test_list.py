@@ -1,15 +1,8 @@
 """Run bumpnotes list on a made-up history."""
 
-import os
-import subprocess
-import sys
-import tempfile
 import unittest
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-from bumpnotes import history
-from bumpnotes.installed import Reading
+from support import HistoryTest
 
 
 def formula(version, *, dependency=False):
@@ -24,36 +17,15 @@ def app(version, build=None):
     return {"version": version, "build": build, "self_updating": build is not None}
 
 
-class ListTest(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.state = Path(temp.name) / "bumpnotes"
-        self.env = {**os.environ, "XDG_STATE_HOME": temp.name, "TZ": "XST-9"}
-        self.last: history.Record | None = None
-        self.time = datetime(2026, 1, 1, 20, 0, tzinfo=UTC)
-
+class ListTest(HistoryTest):
     def install(self, **items):
         """Record these on the next day, together with what was there before."""
         names = {name.replace("_", ":", 1): item for name, item in items.items()}
         before = self.last["items"] if self.last else {}
-        installed = {name: item for name, item in (before | names).items() if item}
-        record = history.next_record(self.last, Reading(items=installed))
-        assert record
-        self.last = record | {"time": self.time.isoformat()}
-        self.time += timedelta(days=1)
-        self.state.mkdir(exist_ok=True)
-        history.save(self.state, self.last)
+        self.save({name: item for name, item in (before | names).items() if item})
 
-    def run_list(self, *arguments, status=0):
-        result = subprocess.run(
-            [sys.executable, "-m", "bumpnotes", "list", *arguments],
-            env=self.env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, status, result.stderr)
-        return result.stderr if status else result.stdout
+    def run_list(self, *arguments):
+        return self.bumpnotes("list", *arguments).stdout
 
     def assert_list(self, expected, *arguments):
         self.assertEqual(self.run_list(*arguments).splitlines(), expected)
@@ -82,22 +54,22 @@ class ListTest(unittest.TestCase):
             cask_app=app("1.2", "8"),
             cask_other=app("3.1", "9"),
         )
+        common = [
+            "2026-01-03 05:00",
+            "  1  cask     app    1.2 (7) → 1.2 (8)",
+            "  2  cask     other  3.0 → 3.1",
+            "  3  formula  down   2.0 → 1.0  (downgrade)",
+        ]
         self.assert_list(
             [
-                "2026-01-03 05:00",
-                "  1  cask     app    1.2 (7) → 1.2 (8)",
-                "  2  cask     other  3.0 → 3.1",
-                "  3  formula  down   2.0 → 1.0  (downgrade)",
+                *common,
                 "  6  formula  tool   1.0 → 1.1",
                 "     2 dependency changes hidden, 2 revisions",
             ]
         )
         self.assert_list(
             [
-                "2026-01-03 05:00",
-                "  1  cask     app    1.2 (7) → 1.2 (8)",
-                "  2  cask     other  3.0 → 3.1",
-                "  3  formula  down   2.0 → 1.0  (downgrade)",
+                *common,
                 "  4  formula  liba   1.0 → 1.1  (dependency)",
                 "  5  formula  libb   2.0 → 1.0  (downgrade, dependency)",
                 "  6  formula  tool   1.0 → 1.1",
@@ -142,8 +114,9 @@ class ListTest(unittest.TestCase):
     def test_shows_five_runs_by_default(self):
         for version in range(1, 8):
             self.install(formula_tool=formula(str(version)))
-        self.assertEqual(self.run_list(), self.run_list("-n5"))
-        self.assertNotEqual(self.run_list(), self.run_list("-n6"))
+        default = self.run_list()
+        self.assertEqual(default, self.run_list("-n5"))
+        self.assertNotEqual(default, self.run_list("-n6"))
 
     def test_shows_a_history_of_only_dependencies(self):
         self.install(formula_lib=library("1"))
@@ -183,15 +156,16 @@ class ListTest(unittest.TestCase):
         # Leaving it out would shift the numbers of everything after it.
         for version in range(1, 5):
             self.install(formula_tool=formula(str(version)))
-        path = sorted(self.state.glob("*.json"))[1]
+        path = self.files()[1]
         path.write_text("{")
-        self.assertIn(str(path), self.run_list("-n1", status=1))
+        result = self.bumpnotes("list", "-n1", status=1)
+        self.assertIn(str(path), result.stderr)
 
     def test_refuses_a_number_that_is_not_positive(self):
         for number in ("0", "-1", "x"):
             with self.subTest(number=number):
-                error = self.run_list("-n", number, status=2)
-                self.assertIn("is not a positive number", error)
+                result = self.bumpnotes("list", "-n", number, status=2)
+                self.assertIn("is not a positive number", result.stderr)
 
 
 if __name__ == "__main__":

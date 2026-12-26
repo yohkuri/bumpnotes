@@ -22,9 +22,7 @@ CONFIG = (
 
 class HookTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.temp = Path(temp.name).resolve()
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.env = {
             **os.environ,
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -55,6 +53,11 @@ class HookTest(unittest.TestCase):
     def write(self, name, text, base=None):
         path = (base or self.repo) / name
         path.write_text(text)
+        return path
+
+    def worktree(self):
+        path = self.temp / "worktree"
+        self.git("worktree", "add", "--quiet", str(path))
         return path
 
     def run_hook(self, name, event):
@@ -92,32 +95,31 @@ class FormatPythonTest(HookTest):
         self.assertEqual(path.read_text(), 'import os\nimport sys\n\nx = {"a": 1}\n')
 
     def test_formats_in_a_linked_worktree(self):
-        worktree = self.temp / "worktree"
-        self.git("worktree", "add", "--quiet", str(worktree))
-        path = self.write("a.py", "x = 'a'\n", worktree)
+        path = self.write("a.py", "x = 'a'\n", self.worktree())
         result = self.format(path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(path.read_text(), 'x = "a"\n')
 
     def test_leaves_other_files_alone(self):
+        original = "x = 'a'\n"
         ignored = self.repo / ".venv"
         ignored.mkdir()
         other = self.temp / "other"
         other.mkdir()
         subprocess.run(["git", "init", "--quiet"], cwd=other, env=self.env, check=True)
         link = self.repo / "link.py"
-        link.symlink_to(self.write("target.py", "x = 'a'\n", other))
+        link.symlink_to(self.write("target.py", original, other))
         for path in (
             link,
-            self.write("a.txt", "x = 'a'\n"),
-            self.write("a.py", "x = 'a'\n", ignored),
-            self.write("a.py", "x = 'a'\n", other),
-            self.write("a.py", "x = 'a'\n", self.temp),
+            self.write("a.txt", original),
+            self.write("a.py", original, ignored),
+            self.write("a.py", original, other),
+            self.write("a.py", original, self.temp),
         ):
             with self.subTest(path=path):
                 result = self.format(path)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(path.read_text(), "x = 'a'\n")
+                self.assertEqual(path.read_text(), original)
 
     def test_reports_a_syntax_error(self):
         result = self.format(self.write("a.py", "def f(:\n"))
@@ -190,8 +192,7 @@ class CheckChangesTest(HookTest):
         self.assertNotEqual(result.returncode, 0)
 
     def test_checks_the_worktree_the_session_is_in(self):
-        worktree = self.temp / "worktree"
-        self.git("worktree", "add", "--quiet", str(worktree))
+        worktree = self.worktree()
         self.write("a.py", "import os\n", worktree)
         self.assert_blocks(self.stop(cwd=worktree), "a.py", "F401")
         self.assert_passes(self.stop())

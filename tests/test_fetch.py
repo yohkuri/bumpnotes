@@ -3,15 +3,15 @@
 import json
 import os
 import pty
-import subprocess
 import sys
-import tempfile
 import unittest
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import datetime, timedelta
+from itertools import pairwise
 
-from bumpnotes import display, history, releases, sources
-from bumpnotes.installed import Reading
+from support import HistoryTest
+
+from bumpnotes import display, releases, sources
+from bumpnotes.updates import Update
 
 GH = """#!{python}
 import json, sys
@@ -88,12 +88,6 @@ class SelectTest(unittest.TestCase):
         tags = ["v1.2+3", "v1.2.3", "v1.2.2"]
         self.assert_selected("v1.2.3", tags, "1.2.2", "1.2.3")
 
-    def test_leaves_out_drafts(self):
-        tags = [release("v1.3", draft=True), "v1.2", "v1.1"]
-        self.assert_selected("", tags, "1.1", "1.3")
-        tags = ["v1.3", release("v1.2", draft=True), "v1.1"]
-        self.assert_selected("v1.3", tags, "1.1", "1.3")
-
     def test_leaves_out_prereleases_unless_the_new_version_is_one(self):
         flagged = release("v1.2.1", prerelease=True)
         # Not every project sets the flag.
@@ -103,14 +97,18 @@ class SelectTest(unittest.TestCase):
         self.assert_selected("v1.2.1", tags, "1.2", "1.2.1")
 
 
+def update(name, old, new, item):
+    return Update(1, name, "upgrade", {"version": old}, {"version": new}, item)
+
+
 class SourcesTest(unittest.TestCase):
     def test_goes_from_the_own_source_to_the_homepage(self):
         item = {"repository": "example/recorded", "homepage": "https://tool.example"}
         own = {"mise:node": "example/own", "formula:tool": "https://own.example"}
 
         def find(name, item=item):
-            source = sources.find(own, name, item, "1.0 b")
-            return source.repository or source.url
+            source = sources.find(own, update(name, "0.9", "1.0 b", item))
+            return source.key[0] if source.key else source.url
 
         self.assertEqual(find("mise:node@26"), "example/own")
         self.assertEqual(find("formula:tool"), "https://own.example")
@@ -138,9 +136,9 @@ class SourcesTest(unittest.TestCase):
             ("formula:tool@3", "example/formula"),
         ):
             with self.subTest(name=name):
-                self.assertEqual(
-                    sources.find(own, name, {}, "1").repository, repository
-                )
+                source = sources.find(own, update(name, "1_1", "2_1", {}))
+                assert source.key
+                self.assertEqual(source.key[0], repository)
 
 
 class CleanTest(unittest.TestCase):
@@ -160,31 +158,14 @@ class CleanTest(unittest.TestCase):
                 self.assertEqual(display.clean(text), expected)
 
 
-class FetchTest(unittest.TestCase):
+class FetchTest(HistoryTest):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.temp = Path(temp.name)
-        self.bin = self.temp / "bin"
-        self.bin.mkdir()
+        super().setUp()
         self.command("gh", GH.format(python=sys.executable, temp=str(self.temp)))
-        self.env = {
-            "HOME": str(self.temp / "home"),
-            "PATH": str(self.bin),
-            "TZ": "XST-9",
-            "XDG_CACHE_HOME": str(self.temp / "cache"),
-            "XDG_CONFIG_HOME": str(self.temp / "config"),
-            "XDG_STATE_HOME": str(self.temp / "state"),
-        }
+        self.env["XDG_CACHE_HOME"] = str(self.temp / "cache")
+        self.env["XDG_CONFIG_HOME"] = str(self.temp / "config")
         self.items = {}
-        self.last: history.Record | None = None
-        self.time = datetime(2026, 1, 1, 20, 0, tzinfo=UTC)
         self.pages = {}
-
-    def command(self, name, script):
-        path = self.bin / name
-        path.write_text(script)
-        path.chmod(0o755)
 
     def install(self, name, version, **item):
         """Have this installed in the next record."""
@@ -192,13 +173,7 @@ class FetchTest(unittest.TestCase):
         self.items[name] = before | item | {"version": version}
 
     def record(self):
-        record = history.next_record(self.last, Reading(items=dict(self.items)))
-        assert record
-        self.last = record | {"time": self.time.isoformat()}
-        self.time += timedelta(days=1)
-        directory = self.temp / "state" / "bumpnotes"
-        directory.mkdir(parents=True, exist_ok=True)
-        history.save(directory, self.last)
+        self.save(self.items)
 
     def update(self, name, old, new, **item):
         self.install(name, old, **item)
@@ -217,26 +192,30 @@ class FetchTest(unittest.TestCase):
         path.unlink(missing_ok=True)
         return calls
 
-    def fetch(self, *numbers, status=0, stdout=subprocess.PIPE):
-        result = subprocess.run(
-            [sys.executable, "-m", "bumpnotes", "fetch", *map(str, numbers)],
-            env=self.env,
-            stdout=stdout,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-        )
-        self.assertEqual(result.returncode, status, result.stderr)
-        return result
+    def fetch(self, *numbers, **options):
+        return self.bumpnotes("fetch", *numbers, **options)
 
-    def outcome(self, *numbers, status=0):
+    def outcomes(self, *numbers, status=0):
+        """Give what is said about each update."""
+        lines = self.fetch(*numbers, status=status).stdout.splitlines()
+        return [
+            outcome.strip()
+            for heading, outcome in pairwise(lines)
+            if heading.startswith("━━ ")
+        ]
+
+    def outcome(self, status=0):
         """Give what is said about the first update."""
-        lines = self.fetch(*numbers or [1], status=status).stdout.splitlines()
-        self.assertTrue(lines[0].startswith("━━ "), lines)
-        return lines[1].strip()
+        (outcome,) = self.outcomes(1, status=status)
+        return outcome
+
+    def cache_entry(self):
+        """Give the only file in the cache, and what it holds."""
+        (path,) = (self.temp / "cache" / "bumpnotes").iterdir()
+        return path, json.loads(path.read_text())
 
     def age_cache(self, **age):
-        (path,) = (self.temp / "cache" / "bumpnotes").iterdir()
-        entry = json.loads(path.read_text())
+        path, entry = self.cache_entry()
         time = datetime.fromisoformat(entry["time"]) - timedelta(**age)
         path.write_text(json.dumps(entry | {"time": time.isoformat()}))
         return time
@@ -319,22 +298,40 @@ class FetchTest(unittest.TestCase):
             [release("v1.2"), release("v1.1")],
             [release("v1.0")],
         )
-        self.assertIn("── v1.2 ", self.fetch(1).stdout)
+        output = self.fetch(1).stdout
+        self.assertIn("   2 releases  ", output)
+        self.assertIn("── v1.2 ", output)
         self.assertEqual(len(self.calls()), 3)
-        self.assertTrue(self.outcome().startswith("2 releases  "))
 
     def test_stops_at_the_limit(self):
         self.update("formula:tool", "1.0", "1.2")
         self.install("formula:tool", "1.3")
         self.record()
-        self.publish([release("v1.2")], *([release(f"v0.{n}")] for n in range(20)))
-        self.assertTrue(self.outcome().startswith("1 release (partial)  "))
-        self.assertEqual(len(self.calls()), releases.PAGE_LIMIT)
-        self.assertEqual(
-            self.outcome(2),
-            "not found (in the latest 10 releases)"
-            "  https://github.com/example/tool/releases",
+        self.publish(
+            [release("v1.2"), release("v1.3", draft=True)],
+            *([release(f"v0.{n}")] for n in range(20)),
         )
+        self.assertEqual(
+            self.outcomes(1, 2),
+            [
+                "1 release (partial)  https://github.example/v1.2",
+                # Everything that was looked at, including the draft.
+                "not found (in the latest 11 releases)"
+                "  https://github.com/example/tool/releases",
+            ],
+        )
+        self.assertEqual(len(self.calls()), 2 * releases.PAGE_LIMIT)
+
+    def test_leaves_out_drafts(self):
+        self.update("formula:tool", "1.1", "1.3")
+        self.publish(
+            [release("v1.3", draft=True), release("v1.2"), release("v1.1")],
+        )
+        self.assertTrue(self.outcome().startswith("not found  "))
+        self.publish(
+            [release("v1.3"), release("v1.2", draft=True), release("v1.1")],
+        )
+        self.assertTrue(self.outcome().startswith("1 release  "))
 
     def test_says_what_was_not_found(self):
         self.update("formula:tool", "1.0", "1.2")
@@ -358,13 +355,15 @@ class FetchTest(unittest.TestCase):
         self.update("formula:tool", "1.1", "1.0")
         self.update("mise:python@3", "3.1", "3.2", repository=None)
         self.update("mise:tool@1", "1.1", "1.2", repository=None)
-        self.assertEqual(self.outcome(1), f"link only  {page}")
-        self.assertEqual(self.outcome(2), f"link only  {page}")
         self.assertEqual(
-            self.outcome(3),
-            "link only  https://docs.python.org/release/3.2/whatsnew/changelog.html",
+            self.outcomes(1, 2, 3, 4),
+            [
+                f"link only  {page}",
+                f"link only  {page}",
+                "link only  https://docs.python.org/release/3.2/whatsnew/changelog.html",
+                "not found (no source)",
+            ],
         )
-        self.assertEqual(self.outcome(4), "not found (no source)")
         self.assertEqual(self.calls(), [])
 
     def test_uses_the_own_sources(self):
@@ -440,8 +439,7 @@ class FetchTest(unittest.TestCase):
         self.update("formula:tool", "1", "2")
         self.publish([release("2"), release("1")])
         self.fetch(1)
-        (path,) = (self.temp / "cache" / "bumpnotes").iterdir()
-        entry = json.loads(path.read_text())
+        path, entry = self.cache_entry()
         for text in ("{", "[]", json.dumps(entry | {"format": 0})):
             with self.subTest(text=text):
                 self.calls()
@@ -458,15 +456,10 @@ class FetchTest(unittest.TestCase):
     def test_asks_once_for_items_from_the_same_release(self):
         self.install("cask:font-a", "1")
         self.update("cask:font-b", "1", "2")
-        self.install("cask:font-a", "2")
-        self.install("cask:font-b", "3")
-        self.record()
-        self.install("cask:font-a", "3")
-        self.install("cask:font-b", "4")
-        self.record()
-        self.install("cask:font-a", "4")
-        self.install("cask:font-b", "5")
-        self.record()
+        for a, b in (("2", "3"), ("3", "4"), ("4", "5")):
+            self.install("cask:font-a", a)
+            self.install("cask:font-b", b)
+            self.record()
         self.publish([release(str(version)) for version in range(5, 0, -1)])
         # Both went from 3 to 4, in different runs.
         output = self.fetch(5, 6, 4).stdout

@@ -1,13 +1,14 @@
 """Decide where the release notes of an item come from."""
 
-import os
 import re
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import quote
 
-from bumpnotes.installed import Item
+from bumpnotes import paths
+from bumpnotes.installed import REPOSITORY
+from bumpnotes.updates import Update
+from bumpnotes.versions import without_revision
 
 # A GitHub repository, or a page to link to instead. The second is for projects
 # without releases on GitHub, or whose release text is only a link.
@@ -22,6 +23,9 @@ _BUILT_IN = {
     "mise:uv": "astral-sh/uv",
 }
 
+# A repository, and the old and the new version as the project itself writes them.
+type Key = tuple[str, str, str]
+
 
 class SourcesError(Exception):
     """The user's own sources cannot be used."""
@@ -29,16 +33,15 @@ class SourcesError(Exception):
 
 @dataclass
 class Source:
-    # None when there is only something to link to.
-    repository: str | None
+    # What to fetch. None when there is only something to link to.
+    key: Key | None
     # None when nothing is known about the item.
     url: str | None
 
 
 def read_own() -> dict[str, str]:
     """Give the sources that the user has set."""
-    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    path = Path(base) / "bumpnotes" / "sources.toml"
+    path = paths.directory("XDG_CONFIG_HOME", ".config") / "sources.toml"
     try:
         own = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -48,7 +51,7 @@ def read_own() -> dict[str, str]:
     for name, source in own.items():
         if not (
             isinstance(source, str)
-            and re.fullmatch(r"[\w.-]+/[\w.-]+|https://[^\s/]\S*", source)
+            and re.fullmatch(rf"{REPOSITORY}|https://[^\s/]\S*", source)
         ):
             raise SourcesError(
                 f"{path}: {name!r} is neither an owner/repository nor an https URL"
@@ -56,14 +59,21 @@ def read_own() -> dict[str, str]:
     return own
 
 
-def find(own: dict[str, str], name: str, item: Item, version: str) -> Source:
-    # The series that mise was asked for is not part of the name here. The name
-    # of an npm package can have an "@" of its own.
-    key = name.rpartition("@")[0] or name if name.startswith("mise:") else name
-    source = own.get(key) or _BUILT_IN.get(key) or item.get("repository")
+def find(own: dict[str, str], update: Update) -> Source:
+    name, item = update.name, update.item
+    if name.startswith("mise:"):
+        # The series that mise was asked for is not part of the name here. The
+        # name of an npm package can have an "@" of its own.
+        name = name.rpartition("@")[0] or name
+    new = without_revision(name, update.new["version"])
+    source = own.get(name) or _BUILT_IN.get(name) or item.get("repository")
     if source is None:
         homepage = item.get("homepage") or ""
         return Source(None, homepage if homepage.startswith("https://") else None)
     if source.startswith("https://"):
-        return Source(None, source.replace("{version}", quote(version)))
-    return Source(source, f"https://github.com/{source}/releases")
+        return Source(None, source.replace("{version}", quote(new)))
+    url = f"https://github.com/{source}/releases"
+    if update.kind == "downgrade" or item.get("self_updating"):
+        return Source(None, url)
+    old = without_revision(name, update.old["version"])
+    return Source((source, old, new), url)

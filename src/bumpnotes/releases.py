@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from bumpnotes.versions import is_prerelease, sort_key
+from bumpnotes import commands
+from bumpnotes.versions import is_prerelease, sort_key, without_v
 
 PAGE_LIMIT = 10
 TIMEOUT = 30
@@ -59,12 +60,14 @@ class Result:
 def fetch(repository: str, old: str, new: str) -> Result:
     """Give the releases after the old version, up to and including the new one."""
     nodes: list[Node] = []
+    count = 0
     cursor = None
     reached = complete = False
     try:
         for _ in range(PAGE_LIMIT):
             page = _page(repository, cursor)
-            nodes += page["nodes"]
+            count += len(page["nodes"])
+            nodes += (node for node in page["nodes"] if not node["isDraft"])
             # The list goes by when a release was created. A fix to an older
             # series can therefore come before releases that belong in between,
             # so read one more page after the one that has the old version.
@@ -89,7 +92,7 @@ def fetch(repository: str, old: str, new: str) -> Result:
     except (AttributeError, LookupError, TypeError, ValueError) as error:
         return Result("failed", reason=f"unexpected answer: {error!r}")
     if not releases:
-        reason = "" if complete else f"in the latest {len(nodes)} releases"
+        reason = "" if complete else f"in the latest {count} releases"
         return Result("not found", reason=reason)
     return Result("fetched" if complete else "partial", releases)
 
@@ -100,57 +103,56 @@ def select(nodes: list[Node], old: str, new: str) -> list[Node]:
     Without a release of the new version itself, there are none: what is in
     between would pass for the notes of the new version.
     """
-    nodes = [node for node in nodes if not node["isDraft"]]
     prefix = _find_prefix(nodes, new)
     if prefix is None:
         return []
-    old, new = _bare(old), _bare(new)
-    # Not every project sets the flag on GitHub.
-    prereleases = {
-        node["tagName"]
-        for node in nodes
-        if node["isPrerelease"] or is_prerelease(_version(node["tagName"], prefix))
-    }
-    with_prereleases = any(
-        node["tagName"] in prereleases
-        for node in nodes
-        if _version(node["tagName"], prefix) == new
-    )
-    first, last = sort_key(old), sort_key(new)
-    chosen = []
+    old, new = without_v(old), without_v(new)
+    candidates = []
     for node in nodes:
         version = _version(node["tagName"], prefix)
         # Different spellings can have the same key, so the key alone does not
         # tell that this is the new version.
-        if version == new or (
-            version[:1].isdigit()
-            and first < sort_key(version) < last
-            and (with_prereleases or node["tagName"] not in prereleases)
-        ):
-            chosen.append((version == new, sort_key(version), node))
+        is_new = version == new
+        if is_new or version[:1].isdigit():
+            key = sort_key(version)
+            # Not every project sets the flag on GitHub.
+            prerelease = node["isPrerelease"] or is_prerelease(key)
+            candidates.append((is_new, key, prerelease, node))
+    with_prereleases = any(
+        is_new and prerelease for is_new, _, prerelease, _ in candidates
+    )
+    first, last = sort_key(old), sort_key(new)
+    chosen = [
+        (is_new, key, node)
+        for is_new, key, prerelease, node in candidates
+        if is_new or (first < key < last and (with_prereleases or not prerelease))
+    ]
     chosen.sort(key=lambda entry: entry[:2], reverse=True)
     return [node for _, _, node in chosen]
 
 
 def _has_both(nodes: list[Node], old: str, new: str) -> bool:
-    prefix = _find_prefix([node for node in nodes if not node["isDraft"]], new)
+    prefix = _find_prefix(nodes, new)
+    old = without_v(old)
     return prefix is not None and any(
-        _version(node["tagName"], prefix) == _bare(old) for node in nodes
+        _version(node["tagName"], prefix) == old for node in nodes
     )
 
 
 def _find_prefix(nodes: list[Node], new: str) -> str | None:
     """Give what comes before the version in the tags, such as "rust-v"."""
-    version = _bare(new)
+    version = without_v(new)
     prefixes = set()
     for node in nodes:
         tag = node["tagName"]
-        if tag.endswith(version):
-            prefix = tag.removesuffix(version)
-            # v11.2.3 is not a tag for 1.2.3.
-            if not re.search(r"[0-9.]$", prefix):
-                # Projects start or stop using the "v" along the way.
-                prefixes.add("" if prefix == "v" else prefix)
+        if not tag.endswith(version):
+            continue
+        prefix = tag.removesuffix(version)
+        # v11.2.3 is not a tag for 1.2.3.
+        if re.search(r"[0-9.]$", prefix):
+            continue
+        # Projects start or stop using the "v" along the way.
+        prefixes.add("" if prefix == "v" else prefix)
     if len(prefixes) > 1:
         # One repository can hold several products.
         raise AmbiguousError
@@ -160,12 +162,8 @@ def _find_prefix(nodes: list[Node], new: str) -> str | None:
 def _version(tag: str, prefix: str) -> str:
     """Give the version in a tag, or nothing if the tag has another prefix."""
     if not prefix:
-        return _bare(tag)
+        return without_v(tag)
     return tag.removeprefix(prefix) if tag.startswith(prefix) else ""
-
-
-def _bare(version: str) -> str:
-    return re.sub(r"^v(?=[0-9])", "", version)
 
 
 def _page(repository: str, cursor: str | None) -> dict[str, Any]:
@@ -175,14 +173,7 @@ def _page(repository: str, cursor: str | None) -> dict[str, Any]:
     if cursor:
         command += ["-f", f"after={cursor}"]
     try:
-        result = subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TIMEOUT,
-        )
+        result = commands.run(command, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as error:
         raise FetchError(f"no answer from gh in {TIMEOUT} seconds") from error
     except OSError as error:

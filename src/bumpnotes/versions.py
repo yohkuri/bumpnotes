@@ -18,8 +18,7 @@ def sort_key(version: str) -> Key:
     3.8.
     """
     parts = []
-    text = re.sub(r"^v(?=[0-9])", "", version.lower())
-    for number, word, digit in _PART.findall(text):
+    for number, word, digit in _PART.findall(without_v(version.lower())):
         if number:
             parts.append((3, int(number), ""))
         elif word in _PRERELEASE or (word in ("a", "b") and digit):
@@ -30,8 +29,12 @@ def sort_key(version: str) -> Key:
     return (*parts, (1, 0, ""))
 
 
-def is_prerelease(version: str) -> bool:
-    return any(kind == 0 for kind, _, _ in sort_key(version))
+def is_prerelease(key: Key) -> bool:
+    return any(kind == 0 for kind, _, _ in key)
+
+
+def without_v(version: str) -> str:
+    return re.sub(r"^v(?=[0-9])", "", version)
 
 
 def without_revision(name: str, version: str) -> str:

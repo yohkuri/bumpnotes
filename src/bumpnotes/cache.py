@@ -1,15 +1,14 @@
 """Keep fetched release notes for a while."""
 
 import json
-import os
 from contextlib import suppress
-from dataclasses import asdict
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 
-from bumpnotes import releases
+from bumpnotes import paths, releases
 from bumpnotes.releases import Release, Result
 
 # To be raised as well when other releases would be chosen than before.
@@ -20,17 +19,15 @@ LIFETIME = timedelta(days=1)
 
 def fetch(repository: str, old: str, new: str) -> Result:
     """Give the releases from the cache, or from GitHub if that is too old."""
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     name = quote(f"{repository}@{old}..{new}", safe="@")
-    path = Path(base) / "bumpnotes" / f"{name}.json"
+    path = paths.directory("XDG_CACHE_HOME", ".cache") / f"{name}.json"
     now = datetime.now(UTC)
-    cached = _load(path)
-    if cached and timedelta(0) <= now - cached[0] < LIFETIME:
-        return cached[1]
+    time, before = _load(path) or (now, None)
+    if before and timedelta(0) <= now - time < LIFETIME:
+        return before
     result = releases.fetch(repository, old, new)
-    if result.status == "failed" and cached:
-        time, before = cached
-        return Result(before.status, before.releases, result.reason, stale=time)
+    if before and result.status == "failed":
+        return replace(before, reason=result.reason, stale=time)
     if result.releases:
         # Without the cache, it only takes longer the next time.
         with suppress(OSError):
@@ -55,7 +52,7 @@ def _save(path: Path, time: datetime, result: Result) -> None:
         "format": FORMAT,
         "time": time.isoformat(),
         "status": result.status,
-        "releases": [asdict(release) for release in result.releases],
+        "releases": [vars(release) for release in result.releases],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     # Two runs can fetch the same thing at once, so the name has to differ.
