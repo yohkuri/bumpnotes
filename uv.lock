@@ -5,7 +5,7 @@ requires-python = ">=3.15"
 [[package]]
 name = "bumpnotes"
 version = "0.0.0"
-source = { virtual = "." }
+source = { editable = "." }
 
 [package.dev-dependencies]
 dev = [

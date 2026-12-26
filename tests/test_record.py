@@ -1,0 +1,386 @@
+"""Run bumpnotes record against made-up brew, mise and copilot commands."""
+
+import fcntl
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bumpnotes import history, installed
+
+
+def formula(name, version, *, linked=True, opt=None, on_request=True, **urls):
+    listed = {
+        "name": name,
+        "versions": [version],
+        "linked_version": version if linked else None,
+        "optlinked_version": opt or version,
+    }
+    info = {
+        "name": name,
+        "homepage": f"https://{name}.example",
+        "urls": {key: {"url": url} for key, url in urls.items()},
+        "installed": [{"installed_on_request": on_request}],
+    }
+    return listed, info
+
+
+def cask(token, version, *, others=(), app=None, updates=None):
+    short, build = app or (None, None)
+    listed = {"token": token, "versions": sorted([version, *others])}
+    info = {
+        "token": token,
+        "homepage": f"https://github.com/example/{token}",
+        "url": f"https://{token}.example/{token}.dmg",
+        "installed": version,
+        "auto_updates": updates,
+        "bundle_short_version": short,
+        "bundle_version": build,
+    }
+    return listed, info
+
+
+def tool(*versions):
+    return [
+        {"version": version, "requested_version": requested, "installed": True}
+        for requested, version in versions
+    ]
+
+
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.bin = self.temp / "bin"
+        self.bin.mkdir()
+        self.home = self.temp / "home"
+        self.home.mkdir()
+        self.state = self.temp / "state" / "bumpnotes"
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "XDG_STATE_HOME": str(self.temp / "state"),
+        }
+        self.brew([formula("tool", "1.0")])
+        self.mise({})
+
+    def command(self, name, script):
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+
+    def answer(self, name, value):
+        (self.temp / name).write_text(json.dumps(value))
+        return f"cat '{self.temp / name}'"
+
+    def brew(self, formulae=(), casks=(), *, info=None):
+        """Install these. The info argument replaces what brew info does."""
+        listed = {
+            "formulae": [listed for listed, _ in formulae],
+            "casks": [listed for listed, _ in casks],
+        }
+        details = {
+            "formulae": [info for _, info in formulae],
+            "casks": [info for _, info in casks],
+        }
+        self.command(
+            "brew",
+            '[ "$HOMEBREW_NO_AUTO_UPDATE$HOMEBREW_NO_ANALYTICS" = 11 ] || exit 9\n'
+            'case "$*" in\n'
+            f"'list --versions --json') {self.answer('list', listed)} ;;\n"
+            f"'info --installed --json=v2') {info or self.answer('info', details)} ;;\n"
+            "*) exit 9 ;;\nesac",
+        )
+
+    def mise(self, tools):
+        self.command(
+            "mise",
+            f"[ \"$(pwd -P)\" = '{self.home.resolve()}' ] || exit 9\n"
+            '[ "$MISE_OFFLINE${MISE_NODE_VERSION-}" = 1 ] || exit 9\n'
+            'case "$*" in\n'
+            "--version) echo '2026.1.0 macos-arm64 (2026-01-01)' ;;\n"
+            f"'ls --current --installed --json') {self.answer('tools', tools)} ;;\n"
+            "*) exit 9 ;;\nesac",
+        )
+
+    def start(self):
+        return subprocess.Popen(
+            [sys.executable, "-m", "bumpnotes", "record"],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    def record(self, *, status=0, warning=""):
+        process = self.start()
+        stdout, stderr = process.communicate()
+        self.assertEqual(process.returncode, status, stderr)
+        if warning:
+            self.assertIn(warning, stderr)
+        else:
+            self.assertEqual(stderr, "")
+        return stdout
+
+    def files(self):
+        return sorted(self.state.glob("*.json"))
+
+    def last(self):
+        return json.loads(self.files()[-1].read_text())
+
+    def versions(self):
+        return {name: item["version"] for name, item in self.last()["items"].items()}
+
+    def changes(self):
+        return {
+            change["item"]: (
+                change["kind"],
+                change["old"] and change["old"]["version"],
+                change["new"] and change["new"]["version"],
+            )
+            for change in self.last()["changes"]
+        }
+
+    def test_first_run_records_a_baseline(self):
+        self.brew(
+            [
+                formula(
+                    "tool",
+                    "1.0",
+                    opt="0.9",
+                    head="https://github.com/other/tool.git",
+                    stable="https://github.com/example/tool/archive/1.0.tar.gz",
+                ),
+                formula("library", "2.0_1", linked=False, on_request=False),
+            ],
+            [cask("app", "3.0,42"), cask("font", "latest")],
+        )
+        self.mise({"python": tool(("3.14", "3.14.1"), ("3.15", "3.15.0"))})
+        self.assertIn("Recorded 6 items", self.record())
+        self.assertEqual(
+            self.versions(),
+            {
+                "cask:app": "3.0,42",
+                "formula:library": "2.0_1",
+                "formula:tool": "1.0",
+                "mise:mise": "2026.1.0",
+                "mise:python@3.14": "3.14.1",
+                "mise:python@3.15": "3.15.0",
+            },
+        )
+        record = self.last()
+        self.assertEqual((record["format"], record["changes"]), (1, []))
+        items = record["items"]
+        self.assertEqual(
+            items["formula:tool"],
+            {
+                "version": "1.0",
+                "dependency": False,
+                "homepage": "https://tool.example",
+                "repository": "example/tool",
+            },
+        )
+        self.assertTrue(items["formula:library"]["dependency"])
+        self.assertIsNone(items["formula:library"]["repository"])
+        self.assertEqual(items["cask:app"]["repository"], "example/app")
+        self.assertFalse(items["cask:app"]["self_updating"])
+
+    def test_writes_nothing_without_a_change(self):
+        self.record()
+        self.assertEqual(self.record(), "No changes.\n")
+        self.assertEqual(len(self.files()), 1)
+
+    def test_tells_the_kinds_of_change_apart(self):
+        self.brew(
+            [
+                formula("up", "1.9"),
+                formula("revised", "1.0"),
+                formula("down", "2.0"),
+                formula("past-revision", "1.0_2"),
+                formula("to-revision", "1.0.1"),
+                formula("gone", "1.0"),
+                formula("same", "1.0"),
+            ]
+        )
+        self.record()
+        self.brew(
+            [
+                formula("up", "1.10_1"),
+                formula("revised", "1.0_2"),
+                formula("down", "1.0"),
+                formula("past-revision", "1.0.1"),
+                formula("to-revision", "1.0_2"),
+                formula("same", "1.0"),
+                formula("new", "1.0"),
+            ]
+        )
+        output = self.record()
+        self.assertEqual(
+            self.changes(),
+            {
+                "formula:down": ("downgrade", "2.0", "1.0"),
+                "formula:gone": ("removal", "1.0", None),
+                "formula:new": ("addition", None, "1.0"),
+                "formula:past-revision": ("upgrade", "1.0_2", "1.0.1"),
+                "formula:revised": ("revision", "1.0", "1.0_2"),
+                "formula:to-revision": ("downgrade", "1.0.1", "1.0_2"),
+                "formula:up": ("upgrade", "1.9", "1.10_1"),
+            },
+        )
+        self.assertIn("2 upgrades", output)
+
+    def test_reads_the_app_of_a_cask_that_updates_itself(self):
+        self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])
+        self.record()
+        self.assertEqual(self.versions()["cask:app"], "1.2")
+        self.brew(casks=[cask("app", "1.0", app=("1.2", "8"), updates=True)])
+        self.record()
+        self.assertEqual(self.changes(), {"cask:app": ("upgrade", "1.2", "1.2")})
+        self.assertEqual(self.last()["changes"][0]["new"]["build"], "8")
+
+    def test_asks_the_command_of_a_cask_without_an_app(self):
+        self.command("copilot", "echo 'Copilot CLI 1.0.64.'")
+        self.brew(casks=[cask("copilot-cli", "1.0.18", updates=True)])
+        self.record()
+        item = self.last()["items"]["cask:copilot-cli"]
+        self.assertEqual((item["version"], item["self_updating"]), ("1.0.64", True))
+
+    def test_takes_the_installed_one_of_several_cask_versions(self):
+        self.brew(casks=[cask("app", "1.10", others=["1.9", "1.9.upgrading"])])
+        self.record()
+        self.assertEqual(self.versions()["cask:app"], "1.10")
+
+    def test_ignores_versions_chosen_for_one_shell(self):
+        self.env["MISE_NODE_VERSION"] = "24"
+        self.record()
+
+    def test_reads_an_app_that_the_metadata_does_not_name(self):
+        contents = self.temp / "Tailscale.app" / "Contents"
+        contents.mkdir(parents=True)
+        path = contents / "Info.plist"
+        info = {"CFBundleShortVersionString": "1.2", "CFBundleVersion": "101"}
+        path.write_bytes(plistlib.dumps(info))
+        with (
+            mock.patch.object(installed, "APPLICATIONS", self.temp),
+            mock.patch.dict(os.environ, self.env),
+        ):
+            self.brew(casks=[cask("tailscale-app", "1.0", updates=True)])
+            item = installed.read_installed().items["cask:tailscale-app"]
+            self.assertEqual((item["version"], item["build"]), ("1.2", "101"))
+            for broken in (b"", b"<plist>", plistlib.dumps({})):
+                with self.subTest(broken=broken):
+                    path.write_bytes(broken)
+                    reading = installed.read_installed()
+                    self.assertEqual(reading.undetermined, {"cask:tailscale-app"})
+
+    def test_keeps_an_item_that_could_not_be_read(self):
+        self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])
+        self.record()
+        self.brew([formula("new", "1.0")], [cask("app", "1.0", app=None, updates=True)])
+        self.record(warning="could not read the version of cask:app")
+        self.assertEqual(self.changes(), {"formula:new": ("addition", None, "1.0")})
+        self.assertEqual(self.versions()["cask:app"], "1.2")
+        self.assertEqual(self.last()["undetermined"], ["cask:app"])
+
+    def test_keeps_every_item_of_a_command_that_fails(self):
+        self.mise({"node": tool(("26", "26.1.0"))})
+        self.record()
+        for script in (
+            "echo broken >&2; exit 1",
+            "echo '['",
+            "echo '{\"a\": 1}'",
+            'echo \'{"formulae": {}, "casks": []}\'',
+        ):
+            with self.subTest(script=script):
+                self.command("brew", script)
+                self.assertEqual(self.record(warning="bumpnotes: "), "No changes.\n")
+        self.mise({"node": tool(("26", "26.2.0"))})
+        self.record(warning="bumpnotes: ")
+        self.assertEqual(
+            self.changes(), {"mise:node@26": ("upgrade", "26.1.0", "26.2.0")}
+        )
+        self.assertEqual(self.versions()["formula:tool"], "1.0")
+        (self.bin / "mise").unlink()
+        output = self.record(status=1, warning="no version could be read")
+        self.assertEqual(output, "")
+
+    def test_does_not_record_a_version_that_is_not_text(self):
+        self.record()
+        self.brew([formula("tool", "1.0"), formula("new", 11)])
+        output = self.record(warning="formula:new has version 11")
+        self.assertEqual(output, "No changes.\n")
+
+    def test_records_formulae_without_the_metadata(self):
+        url = "https://github.com/example/tool"
+        app = cask("app", "1.0", app=("1.2", "7"), updates=True)
+        self.brew([formula("tool", "1.0", stable=url)], [app])
+        self.record()
+        self.brew([formula("tool", "1.1")], [app], info="echo broken >&2; exit 1")
+        self.record(warning="broken")
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
+        self.assertEqual(
+            self.last()["items"]["formula:tool"]["repository"], "example/tool"
+        )
+        self.assertEqual(self.versions()["cask:app"], "1.2")
+
+    def test_starts_only_from_a_complete_record(self):
+        self.brew([formula("tool", "1.0")], info="exit 1")
+        self.record(status=1, warning="has to be complete")
+        self.command("brew", "exit 1")
+        self.record(status=1, warning="has to be complete")
+        self.assertEqual(self.files(), [])
+
+    def test_does_not_take_an_unreadable_history_for_a_first_run(self):
+        with (
+            mock.patch.object(Path, "iterdir", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            history.load_last(self.state)
+
+    def test_refuses_a_record_it_does_not_understand(self):
+        self.record()
+        path = self.files()[0]
+        for text in ("", "[]", "{}", '{"format": 1}', '{"format": 2}'):
+            with self.subTest(text=text):
+                path.write_text(text)
+                self.record(status=1, warning=str(path))
+                self.assertEqual([file.read_text() for file in self.files()], [text])
+
+    def test_an_interrupted_write_leaves_the_last_record(self):
+        self.record()
+        record = {**self.last(), "time": "2026-01-02T03:04:05+00:00"}
+        with (
+            mock.patch.object(history.os, "fsync", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            history.save(self.state, record)
+        self.assertEqual(len(self.files()), 1)
+        self.brew([formula("tool", "1.1")])
+        self.record()
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
+
+    def test_waits_for_another_run(self):
+        self.record()
+        with (self.state / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.brew([formula("tool", "1.1")])
+            process = self.start()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
+            # It has to read both sides after the wait, not before it.
+            self.brew([formula("tool", "1.2")])
+            path = self.files()[0]
+            path.write_text(path.read_text().replace('"1.0"', '"1.1"'))
+        process.communicate()
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.1", "1.2")})
+
+
+if __name__ == "__main__":
+    unittest.main()

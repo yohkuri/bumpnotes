@@ -1,0 +1,30 @@
+"""Put version strings in order."""
+
+import re
+
+_PRERELEASE = frozenset(
+    ("alpha", "beta", "canary", "dev", "nightly", "pre", "preview", "rc", "snapshot")
+)
+# The last group is the digit that follows a word directly, if there is one.
+_PART = re.compile(r"([0-9]+)|([a-z]+)(?=([0-9])?)")
+
+type Key = tuple[tuple[int, int, str], ...]
+
+
+def sort_key(version: str) -> Key:
+    """Order versions with digits and letters split apart.
+
+    3.10 follows 3.9 and 3.8a follows 3.8, but 3.8-beta and 3.8b1 come before
+    3.8.
+    """
+    parts = []
+    text = re.sub(r"^v(?=[0-9])", "", version.lower())
+    for number, word, digit in _PART.findall(text):
+        if number:
+            parts.append((3, int(number), ""))
+        elif word in _PRERELEASE or (word in ("a", "b") and digit):
+            parts.append((0, 0, word))
+        else:
+            parts.append((2, 0, word))
+    # The end sorts after a prerelease and before anything else.
+    return (*parts, (1, 0, ""))
