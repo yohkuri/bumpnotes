@@ -6,13 +6,23 @@ bumpnotes remembers which versions were installed the last time it looked. After
 an update it compares them with the versions installed now, and collects the
 release notes in between.
 
-**Nothing is usable yet.** The repository holds the design and the development
-checks; the commands below are planned.
+**Only `record` works so far.** It is worth running already, because past
+updates cannot be reconstructed later. The other commands below are planned.
 
 This is a personal tool. It covers macOS, Homebrew and mise, and support for
 other systems is not planned.
 
-## Planned commands
+## Install
+
+```bash
+uv tool install --managed-python git+https://github.com/yohkuri/bumpnotes
+```
+
+`uv tool upgrade bumpnotes` moves it to the latest `main`. Run
+`bumpnotes record` once to have something to compare with, and then after each
+update.
+
+## Commands
 
 | Command | What it does |
 | --- | --- |

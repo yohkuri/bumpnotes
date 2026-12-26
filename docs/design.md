@@ -1,6 +1,7 @@
 # Design
 
-This describes what bumpnotes is meant to do. None of the commands exist yet.
+This describes what bumpnotes is meant to do. Of the commands, only `record`
+exists so far.
 
 ## Goals
 
@@ -30,6 +31,8 @@ summaries.
 | `~/.local/state/bumpnotes/` | The recorded versions and changes |
 | `~/.cache/bumpnotes/` | Fetched release notes |
 
+`XDG_STATE_HOME` moves the second one.
+
 The source of an item's release notes is the first of these that has one:
 
 1. the user's `sources.toml`
@@ -40,7 +43,11 @@ The source of an item's release notes is the first of these that has one:
 
 `bumpnotes record` compares the installed versions with the previous record. It
 takes no snapshot before an update, so it can run at the end of any update
-script. It must never be the reason such a script fails.
+script. When only part of the versions can be read, it says so, records the rest
+and succeeds. It fails when none can be read or the history cannot be used, and
+a script that stops at the first error has to allow for that. The first record
+is stricter: `brew` and `mise` both have to work, or everything that was missing
+would look newly installed the next time.
 
 - One run writes one file, holding both the full list of versions and the
   changes. The file is written under a temporary name and renamed into place, so
@@ -49,7 +56,9 @@ script. It must never be the reason such a script fails.
   UTC and sort in that order, and the last one is the baseline.
 - A run that finds no change writes nothing.
 - A lock, held from reading the baseline until the rename, keeps two runs apart.
-- It does not use the network, and sets `HOMEBREW_NO_AUTO_UPDATE=1`.
+- It needs no network, and turns off Homebrew's automatic update and analytics
+  for its own calls. Homebrew still tries a download when its cached list of
+  packages is missing.
 
 Items are named like `formula:yazi`, `cask:ghostty` and `mise:python@3.15`. For
 mise, the part after `@` is the requested version, which keeps two installed
@@ -63,8 +72,10 @@ previous version, so that a failed read does not look like a removal. When
 item is removed only when a list that was read successfully no longer has it.
 
 The record also keeps each item's repository and homepage, so that the notes of
-something removed later can still be found. Failing to get that metadata does
-not stop the versions from being recorded.
+something removed later can still be found. When that metadata cannot be read,
+formulae are recorded without it, and keep what the previous record had. Casks
+are then undetermined, because the metadata also says which of them update
+themselves.
 
 Whether a formula is a dependency comes from `installed_on_request`.
 `brew leaves` is not used: it leaves out a formula that the user installed when
@@ -75,17 +86,17 @@ another formula also depends on it.
 | Item | Source |
 | --- | --- |
 | Formulae | `brew list --versions --json`: `linked_version`, or else `optlinked_version` |
-| Casks | `brew list --versions --json` |
-| Casks that update themselves | The app's `Info.plist` |
+| Casks | `brew info --installed --json=v2`: `installed` |
+| Casks that update themselves | The app's `Info.plist`, through `brew info --installed --json=v2` |
 | mise | `mise --version` and `mise ls --current --installed --json` |
 
-For a cask that updates itself, a change in either the display version or the
-build number is an update. The built-in table names the app, or the command to
-ask, where the cask's metadata does not lead to it.
+The record says which casks update themselves. For those, a change in either the
+display version or the build number is an update. The built-in table names the
+app, or the command to ask, where the cask's metadata does not lead to it.
 
-The mise commands run in the home directory. Which versions are current depends
-on the directory, so a project's own `mise.toml` could otherwise make tools
-appear removed.
+The mise commands run in the home directory, without variables such as
+`MISE_NODE_VERSION`. Which versions are current depends on both, so a project's
+own `mise.toml` or a `mise shell` could otherwise make tools appear removed.
 
 Items whose version is `latest` are left out.
 

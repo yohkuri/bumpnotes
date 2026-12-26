@@ -31,6 +31,8 @@ class HookTest(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             # Reuse the synced environment, so that nothing is downloaded.
             "UV_PROJECT_ENVIRONMENT": str(ROOT / ".venv"),
+            # Without this, uv would install the throwaway project into it.
+            "UV_NO_SYNC": "1",
         }
         # Set when the tests themselves run from a Git hook.
         for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
