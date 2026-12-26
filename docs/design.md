@@ -1,7 +1,7 @@
 # Design
 
-This describes what bumpnotes is meant to do. Of the commands, only `record`
-exists so far.
+This describes what bumpnotes is meant to do. Of the commands, `record` and
+`list` exist so far.
 
 ## Goals
 
@@ -65,8 +65,7 @@ mise, the part after `@` is the requested version, which keeps two installed
 series of one tool apart.
 
 A change is an upgrade, a revision-only change, a downgrade, an addition or a
-removal. Lists show upgrades and downgrades, and only count the revision-only
-changes. An item that could not be read is marked as undetermined and keeps its
+removal. An item that could not be read is marked as undetermined and keeps its
 previous version, so that a failed read does not look like a removal. When
 `brew` or `mise` itself fails, that holds for every item that comes from it: an
 item is removed only when a list that was read successfully no longer has it.
@@ -100,6 +99,28 @@ own `mise.toml` or a `mise shell` could otherwise make tools appear removed.
 
 Items whose version is `latest` are left out.
 
+## Listing
+
+`bumpnotes list` shows the upgrades and downgrades, oldest first, so that the
+latest ones end up next to the prompt.
+
+- Revision-only changes are only counted. Additions and removals are left out.
+- Changes to formulae that are installed only as dependencies are counted too,
+  and `--all` shows them. Whether a formula was a dependency comes from the same
+  record as the change, so that a later one does not alter what was listed.
+- It starts at the fifth-last record that updated more than dependencies, or as
+  far back as `-n` says. Every record from there on is included, even if there
+  is only something to count. `--all` does not move the start.
+
+Each upgrade and downgrade has a number, for choosing it in the other commands.
+Numbers count from the first record on, in the order of the records, and include
+what the list leaves out. Nothing stores them, so reading them takes the whole
+history: a record that cannot be read is an error, because skipping it would
+shift the numbers after it.
+
+Deleting an old record shifts them as well. A number therefore only chooses an
+update, and nothing is stored under it.
+
 ## Fetching release notes
 
 1. List the repository's releases through `gh api graphql`, newest first. The
@@ -115,6 +136,9 @@ Items whose version is `latest` are left out.
    prereleases are included.
 4. Keep reading pages until one reaches the old version or the list ends. At a
    fixed limit, stop and say that the result is partial.
+
+The cache goes by the repository and the versions, not by the number of the
+update.
 
 The result is one of fetched, partial, not found and failed, and each comes with
 a link. When no tag matches, bumpnotes says so instead of showing the notes of

@@ -6,8 +6,8 @@ bumpnotes remembers which versions were installed the last time it looked. After
 an update it compares them with the versions installed now, and collects the
 release notes in between.
 
-**Only `record` works so far.** It is worth running already, because past
-updates cannot be reconstructed later. The other commands below are planned.
+**Only `record` and `list` work so far.** They are worth using already, because
+past updates cannot be reconstructed later. The other commands below are planned.
 
 This is a personal tool. It covers macOS, Homebrew and mise, and support for
 other systems is not planned.
@@ -30,6 +30,9 @@ update.
 | `bumpnotes list` | List the recorded updates |
 | `bumpnotes fetch` | Fetch the release notes for the recorded updates |
 | `bumpnotes browse` | Pick an update, read its notes, open them in a browser |
+
+`bumpnotes list` goes back five runs that had updates, and `-n` changes that. It
+only counts the changes to dependencies, unless `--all` is given.
 
 [docs/design.md](docs/design.md) explains how they are meant to work.
 

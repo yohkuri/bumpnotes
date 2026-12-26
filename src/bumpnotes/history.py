@@ -37,11 +37,25 @@ def locked(directory: Path) -> Generator[None]:
 
 
 def load_last(directory: Path) -> Record | None:
+    path = max(_paths(directory), default=None)
+    return _load(path) if path else None
+
+
+def load_all(directory: Path) -> list[Record]:
+    """Give every record, oldest first."""
+    try:
+        paths = sorted(_paths(directory))
+    except FileNotFoundError:
+        return []
+    return [_load(path) for path in paths]
+
+
+def _paths(directory: Path) -> list[Path]:
     # Not glob(), which would take a directory it cannot read for an empty one.
-    records = (path for path in directory.iterdir() if path.suffix == ".json")
-    path = max(records, default=None)
-    if path is None:
-        return None
+    return [path for path in directory.iterdir() if path.suffix == ".json"]
+
+
+def _load(path: Path) -> Record:
     try:
         record = json.loads(path.read_bytes())
         if record["format"] == FORMAT:
