@@ -37,11 +37,15 @@ scripts/check
 script, but only on Ubuntu, so run it on a Mac before pushing: nothing else
 checks macOS.
 
+`main` is what gets installed, so every change reaches it through a pull request
+from a short-lived branch, which is squash-merged once CI passes.
+
 Commit messages follow
 [Conventional Commits](https://www.conventionalcommits.org/), in ASCII, with a
-header of at most 72 characters. Pull requests are squashed, so the title has to
-follow the same rules, and has to fit together with the pull request number that
-GitHub appends. To check the commits on a branch:
+header of at most 72 characters. The title of a pull request becomes the header
+of the squashed commit, so it has to follow the same rules, and has to fit
+together with the pull request number that GitHub appends. To check the commits
+on a branch:
 
 ```bash
 scripts/check-commits origin/main HEAD
