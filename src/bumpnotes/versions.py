@@ -28,3 +28,14 @@ def sort_key(version: str) -> Key:
             parts.append((2, 0, word))
     # The end sorts after a prerelease and before anything else.
     return (*parts, (1, 0, ""))
+
+
+def is_prerelease(version: str) -> bool:
+    return any(kind == 0 for kind, _, _ in sort_key(version))
+
+
+def without_revision(name: str, version: str) -> str:
+    """Leave out the revision that Homebrew appends to the version of a formula."""
+    if name.startswith("formula:"):
+        return re.sub(r"_[0-9]+$", "", version)
+    return version

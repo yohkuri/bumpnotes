@@ -6,8 +6,7 @@ bumpnotes remembers which versions were installed the last time it looked. After
 an update it compares them with the versions installed now, and collects the
 release notes in between.
 
-**Only `record` and `list` work so far.** They are worth using already, because
-past updates cannot be reconstructed later. The other commands below are planned.
+**`browse` is only planned so far.** The other commands below work.
 
 This is a personal tool. It covers macOS, Homebrew and mise, and support for
 other systems is not planned.
@@ -33,6 +32,18 @@ update.
 
 `bumpnotes list` goes back five runs that had updates, and `-n` changes that. It
 only counts the changes to dependencies, unless `--all` is given.
+
+`bumpnotes fetch` shows the notes for the latest updates, and `bumpnotes fetch 12`
+those for number 12 in the list. It needs the [GitHub CLI](https://cli.github.com/),
+logged in. With [bat](https://github.com/sharkdp/bat), the notes open in a pager.
+
+Not every project is known to bumpnotes. To say where the notes of something are,
+add its repository, or a page to link to, to `~/.config/bumpnotes/sources.toml`:
+
+```toml
+"formula:tool" = "owner/repository"
+"mise:npm:tool" = "https://tool.example/changelog"
+```
 
 [docs/design.md](docs/design.md) explains how they are meant to work.
 

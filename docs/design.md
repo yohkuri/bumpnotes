@@ -1,7 +1,7 @@
 # Design
 
-This describes what bumpnotes is meant to do. Of the commands, `record` and
-`list` exist so far.
+This describes what bumpnotes is meant to do. Of the commands, only `browse`
+does not exist yet.
 
 ## Goals
 
@@ -31,13 +31,23 @@ summaries.
 | `~/.local/state/bumpnotes/` | The recorded versions and changes |
 | `~/.cache/bumpnotes/` | Fetched release notes |
 
-`XDG_STATE_HOME` moves the second one.
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` move them.
 
 The source of an item's release notes is the first of these that has one:
 
 1. the user's `sources.toml`
 2. a table built into bumpnotes
-3. a guess from Homebrew's metadata
+3. a guess from Homebrew's metadata, which is part of the record
+
+The first two name either a GitHub repository or a page to link to. The page is
+for projects without releases on GitHub, or whose release text is only a link to
+a changelog. `{version}` in it stands for the new version. A mise tool goes by
+its name without the requested version:
+
+```toml
+"formula:tool" = "owner/repository"
+"mise:npm:@scope/tool" = "https://tool.example/changelog/{version}"
+```
 
 ## Recording
 
@@ -123,35 +133,58 @@ update, and nothing is stored under it.
 
 ## Fetching release notes
 
+`bumpnotes fetch` takes the numbers of updates. Without any, it takes those of
+the latest run that updated more than dependencies, and leaves the dependencies
+out.
+
 1. List the repository's releases through `gh api graphql`, newest first. The
    same query returns their text.
 2. Find the tag that ends with the new version, without the revision that
    Homebrew appends, such as the `_2` in `1.3.0_2`. What comes before the version
    is the repository's tag prefix, such as `v` or `rust-v`. It must not end in a
-   digit or a dot: `v11.2.3` is not a tag for `1.2.3`.
+   digit or a dot: `v11.2.3` is not a tag for `1.2.3`. A plain `v` counts as no
+   prefix, because projects start or stop using it. With more than one prefix
+   left, the repository holds several products, and none is chosen.
 3. Take the stable releases with that prefix, from just after the old version up
    to and including the new one. Versions are compared with digits and letters
    split apart, so that `3.10` follows `3.9` and `3.8a` follows `3.8`. A
    prerelease comes before its release. If the new version is a prerelease,
-   prereleases are included.
-4. Keep reading pages until one reaches the old version or the list ends. At a
-   fixed limit, stop and say that the result is partial.
+   prereleases are included. Either the flag on GitHub or the version itself
+   makes it one, because not every project sets the flag.
+4. Keep reading pages until the old version was found, and then one more. The
+   list goes by when a release was created, so a fix to an older series can come
+   before releases that belong in between. At a limit of ten pages, stop and say
+   that the result is partial.
 
-The cache goes by the repository and the versions, not by the number of the
-update.
+Drafts are ignored. Without a release of the new version itself, there are no
+notes to show: those in between would pass for the notes of the new version.
 
-The result is one of fetched, partial, not found and failed, and each comes with
-a link. When no tag matches, bumpnotes says so instead of showing the notes of
-another version.
+The result is one of these, with a link wherever one is known:
 
-Downgrades get only a link. At first, so do casks that update themselves, and
-projects whose release text is only a link to a changelog.
+| Result | Meaning |
+| --- | --- |
+| fetched | All the releases in the range |
+| partial | The limit was reached before the old version |
+| not found | No release of the new version, or no way to tell which it is |
+| failed | `gh` failed; the exit status is 1, after showing the rest |
+| link only | Nothing was fetched |
+
+Downgrades and casks that update themselves get only a link for now, and so does
+everything whose source is a page.
+
+Fetched and partial results are kept for a day, because release notes are still
+edited after they are published. When fetching them again fails, the old ones
+are shown and marked as such. The cache goes by the repository and the versions,
+not by the number of the update. It holds the text as it was written, so that a
+change to how text is cleaned also reaches what was fetched before.
 
 ## Showing text from outside
 
 Release notes are written by other people.
 
-- Control characters and terminal escape sequences are removed before display.
+- Control characters, terminal escape sequences and characters that change the
+  direction of the text are removed before display, whether it goes to a
+  terminal, a pager or a pipe.
 - Only `https` links are opened.
 - The `fzf` preview command receives an internal number, never a name.
 

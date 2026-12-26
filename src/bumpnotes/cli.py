@@ -1,11 +1,18 @@
 """The bumpnotes command."""
 
 import argparse
+import os
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
-from bumpnotes import history, updates
+from bumpnotes import cache, display, history, sources, updates
 from bumpnotes.installed import Item, read_installed
+from bumpnotes.releases import Result
+from bumpnotes.versions import without_revision
+
+# How many repositories to ask for releases at once.
+WORKERS = 8
 
 
 def main() -> int:
@@ -33,10 +40,31 @@ def main() -> int:
         help="also show formulae that are installed only as dependencies",
     )
     list_.set_defaults(run=_list)
+    fetch = commands.add_parser(
+        "fetch", help="fetch the release notes for the recorded updates"
+    )
+    fetch.add_argument(
+        "numbers",
+        nargs="*",
+        type=_positive,
+        metavar="NUMBER",
+        help="an update, as numbered by list"
+        " (default: the latest ones, without dependencies)",
+    )
+    fetch.set_defaults(run=_fetch)
     arguments = parser.parse_args()
     try:
-        return arguments.run(arguments)
-    except (OSError, history.HistoryError) as error:
+        status = arguments.run(arguments)
+        sys.stdout.flush()
+        return status
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        # Whatever read the output, such as head, has seen enough. Python would
+        # complain when it flushes the rest at the end.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    except (OSError, history.HistoryError, sources.SourcesError) as error:
         _warn(str(error))
         return 1
 
@@ -119,6 +147,89 @@ def _list(arguments: argparse.Namespace) -> int:
         if counts:
             print(f"  {'':{digits}}  {counts}")
     return 0
+
+
+def _fetch(arguments: argparse.Namespace) -> int:
+    runs = updates.read_runs(history.state_directory())
+    if arguments.numbers:
+        numbered = {update.number: update for run in runs for update in run.updates}
+        numbers = list(dict.fromkeys(arguments.numbers))
+        if unknown := [str(number) for number in numbers if number not in numbered]:
+            _warn(f"there is no update {', '.join(unknown)}")
+            return 1
+        chosen = [numbered[number] for number in numbers]
+        blocks = []
+    else:
+        # The runs after the latest one with updates only have dependencies.
+        run = next(iter(updates.latest(runs, 1)), None)
+        chosen = [u for u in run.updates if not u.dependency] if run else []
+        if not (run and chosen):
+            print("No updates to fetch.")
+            return 0
+        blocks = [f"{run.time.astimezone():%Y-%m-%d %H:%M}"]
+
+    own = sources.read_own()
+    found = []
+    for update in chosen:
+        old, new = _plain(update)
+        source = sources.find(own, update.name, update.item, new)
+        if update.kind == "downgrade" or update.item.get("self_updating"):
+            source.repository = None
+        found.append((update, source, (source.repository, old, new)))
+    # Several items can come from one release, such as the fonts of a project.
+    keys = {key for _, source, key in found if source.repository}
+    pool = ThreadPoolExecutor(WORKERS)
+    try:
+        fetched = pool.map(lambda key: cache.fetch(*key), keys)
+        results = dict(zip(keys, fetched, strict=True))
+    finally:
+        # Do not go on with the rest after Ctrl-C.
+        pool.shutdown(cancel_futures=True)
+
+    status = 0
+    for update, source, key in found:
+        if source.repository:
+            result = results[key]
+        elif source.url:
+            result = Result("link only")
+        else:
+            result = Result("not found", reason="no source")
+        if result.status == "failed" or result.stale:
+            status = 1
+        blocks.append(_heading(update, source, result))
+        for release in result.releases:
+            text = release.text.strip() or "(no text)"
+            blocks.append(f"── {_line(release.tag)}  {release.date}\n{text}")
+    display.show("\n\n".join(blocks))
+    return status
+
+
+def _plain(update: updates.Update) -> tuple[str, str]:
+    """Give both versions as the project itself writes them."""
+    old, new = update.old["version"], update.new["version"]
+    return without_revision(update.name, old), without_revision(update.name, new)
+
+
+def _heading(update: updates.Update, source: sources.Source, result: Result) -> str:
+    old, new = _versions(update)
+    title = f"━━ {update.number}  {update.name}  {old} → {new}{_notes(update)}"
+    if result.releases:
+        notes = ["partial"] if result.status == "partial" else []
+        if result.stale:
+            notes.append(f"cached {result.stale.astimezone():%Y-%m-%d}")
+            notes.append(f"refresh failed: {result.reason}")
+        outcome = _count(len(result.releases), "release")
+        outcome += f" ({', '.join(notes)})" if notes else ""
+    elif result.status == "failed":
+        outcome = f"failed: {result.reason}"
+    else:
+        outcome = result.status + (f" ({result.reason})" if result.reason else "")
+    url = result.releases[0].url if result.releases else source.url
+    return f"{title}\n   {_line(outcome)}" + (f"  {_line(url)}" if url else "")
+
+
+def _line(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _count(count: int, noun: str) -> str:

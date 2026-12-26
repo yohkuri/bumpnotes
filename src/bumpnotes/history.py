@@ -3,7 +3,6 @@
 import fcntl
 import json
 import os
-import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -11,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from bumpnotes.installed import Item, Reading
-from bumpnotes.versions import sort_key
+from bumpnotes.versions import sort_key, without_revision
 
 FORMAT = 1
 
@@ -128,8 +127,6 @@ def _kind(name: str, old: Item | None, new: Item | None) -> str:
 
 
 def _order(name: str, item: Item) -> tuple[Any, ...]:
-    version = item["version"]
-    if name.startswith("formula:"):
-        # Leave out the revision that Homebrew appends: 1.0.1 follows 1.0_2.
-        version = re.sub(r"_[0-9]+$", "", version)
+    # Without the revision, 1.0.1 follows 1.0_2.
+    version = without_revision(name, item["version"])
     return sort_key(version), sort_key(item["build"] or "")
