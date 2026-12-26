@@ -1,0 +1,13 @@
+{
+  "name": "bumpnotes-checks",
+  "private": true,
+  "description": "Development tools only; bumpnotes itself does not need Node.js.",
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "markdownlint-cli2": "0.25.0"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

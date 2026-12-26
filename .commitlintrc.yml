@@ -1,0 +1,19 @@
+# Commit message rules. scripts/check-commits applies them, and also refuses
+# characters outside ASCII, which commitlint lets through.
+defaultIgnores: false
+
+extends:
+  - "@commitlint/config-conventional"
+
+rules:
+  # `git log --oneline` and GitHub's commit list cut the header off past this.
+  header-max-length: [2, always, 72]
+
+  # A preference, so only a warning.
+  subject-max-length: [1, always, 50]
+
+  # config-conventional only warns about a missing blank line.
+  body-leading-blank: [2, always]
+
+  # Starting in lower case is a preference too, and proper nouns are fine.
+  subject-case: [0]

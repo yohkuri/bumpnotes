@@ -1,0 +1,15 @@
+#!/bin/sh
+# Lint the Markdown files that Git tracks or would track. Git makes the list
+# because markdownlint-cli2 reads .gitignore but not .git/info/exclude.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+if [ ! -x node_modules/.bin/markdownlint-cli2 ]; then
+  echo "check-markdown: run 'npm ci --ignore-scripts' in $PWD first" >&2
+  exit 1
+fi
+files=$(git -c core.quotePath=false ls-files --cached --others \
+  --exclude-standard -- '*.md') || exit 1
+# The colon keeps a name from being read as a glob.
+printf '%s\n' "$files" | sed 's/^/:/' | tr '\n' '\0' |
+  xargs -0 node_modules/.bin/markdownlint-cli2

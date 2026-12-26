@@ -1,0 +1,56 @@
+# bumpnotes
+
+Read, in the terminal, what changed in the software an update just upgraded.
+
+bumpnotes remembers which versions were installed the last time it looked. After
+an update it compares them with the versions installed now, and collects the
+release notes in between.
+
+**Nothing is usable yet.** The repository holds the design and the development
+checks; the commands below are planned.
+
+This is a personal tool. It covers macOS, Homebrew and mise, and support for
+other systems is not planned.
+
+## Planned commands
+
+| Command | What it does |
+| --- | --- |
+| `bumpnotes record` | Record the installed versions and what changed |
+| `bumpnotes list` | List the recorded updates |
+| `bumpnotes fetch` | Fetch the release notes for the recorded updates |
+| `bumpnotes browse` | Pick an update, read its notes, open them in a browser |
+
+[docs/design.md](docs/design.md) explains how they are meant to work.
+
+## Development
+
+You need Git, [uv](https://docs.astral.sh/uv/), Node.js 22.12 or later, and
+[jq](https://jqlang.org/). Node.js is only for the checks.
+
+```bash
+npm ci --ignore-scripts
+scripts/check
+```
+
+`scripts/check` runs Ruff, ty, the tests and markdownlint. CI runs the same
+script, but only on Ubuntu, so run it on a Mac before pushing: nothing else
+checks macOS.
+
+Commit messages follow
+[Conventional Commits](https://www.conventionalcommits.org/), in ASCII, with a
+header of at most 72 characters. Pull requests are squashed, so the title has to
+follow the same rules, and has to fit together with the pull request number that
+GitHub appends. To check the commits on a branch:
+
+```bash
+scripts/check-commits origin/main HEAD
+```
+
+In Claude Code, one hook formats each Python file as it is edited. Another runs
+the linters and the type checker over the repository when Claude finishes with
+uncommitted Python or Markdown changes.
+
+## License
+
+[MIT](LICENSE)

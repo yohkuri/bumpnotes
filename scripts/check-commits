@@ -1,0 +1,48 @@
+#!/bin/sh
+# Check commit messages: scripts/check-commits BASE HEAD reads the commits in
+# BASE..HEAD. With PR_TITLE and PR_NUMBER set, it also checks the header that a
+# squash merge would make of them.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+if [ "$#" -ne 2 ]; then
+  echo 'usage: scripts/check-commits BASE HEAD' >&2
+  exit 2
+fi
+if [ ! -x node_modules/.bin/commitlint ]; then
+  echo "check-commits: run 'npm ci --ignore-scripts' first" >&2
+  exit 1
+fi
+
+status=0
+# The message is on stdin and its name in $1. In ASCII, commitlint's count of
+# characters is also the count of columns.
+check() {
+  message=$(cat)
+  if [ -n "$(printf '%s' "$message" | LC_ALL=C tr -d '\t\n\r -~')" ]; then
+    printf '%s: only printable ASCII is allowed\n' "$1" >&2
+    status=1
+  fi
+  if ! printf '%s\n' "$message" | node_modules/.bin/commitlint; then
+    printf '%s: commitlint refused the message\n' "$1" >&2
+    status=1
+  fi
+}
+
+commits=$(git rev-list --reverse "$1..$2") || exit 1
+for commit in $commits; do
+  message=$(git show -s --format=%B "$commit") || exit 1
+  check "$commit" <<MESSAGE
+$message
+MESSAGE
+done
+
+if [ -n "${PR_TITLE:-}" ]; then
+  check 'pull request title' <<MESSAGE
+$PR_TITLE
+MESSAGE
+  check 'squash merge header' <<MESSAGE
+$PR_TITLE (#${PR_NUMBER:?})
+MESSAGE
+fi
+exit "$status"

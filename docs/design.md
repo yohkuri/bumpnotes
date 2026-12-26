@@ -1,0 +1,137 @@
+# Design
+
+This describes what bumpnotes is meant to do. None of the commands exist yet.
+
+## Goals
+
+- After an update, show what changed between the version that was installed
+  before and the one installed now, without leaving the terminal.
+- Stay small and easy to change. The work is mostly calling other commands and
+  sorting what they return.
+
+Out of scope: performing updates, systems other than macOS, package managers
+other than Homebrew and mise, a full-screen interface of its own, and AI
+summaries.
+
+## Implementation
+
+- Python, with the standard library only.
+- `gh`, `fzf` and `bat` are called as external commands. Without `fzf` or `bat`,
+  the output is plain.
+- Installed with `uv tool install`, on a Python that uv manages. A Python from
+  mise could disappear in a `mise upgrade` or `mise prune`.
+- There are no releases. `main` is what gets installed.
+
+## Files
+
+| Path | Contents |
+| --- | --- |
+| `~/.config/bumpnotes/sources.toml` | The user's own sources for release notes |
+| `~/.local/state/bumpnotes/` | The recorded versions and changes |
+| `~/.cache/bumpnotes/` | Fetched release notes |
+
+The source of an item's release notes is the first of these that has one:
+
+1. the user's `sources.toml`
+2. a table built into bumpnotes
+3. a guess from Homebrew's metadata
+
+## Recording
+
+`bumpnotes record` compares the installed versions with the previous record. It
+takes no snapshot before an update, so it can run at the end of any update
+script. It must never be the reason such a script fails.
+
+- One run writes one file, holding both the full list of versions and the
+  changes. The file is written under a temporary name and renamed into place, so
+  the history and the baseline cannot disagree after an interruption.
+- Each file holds the version of its format. File names start with the time in
+  UTC and sort in that order, and the last one is the baseline.
+- A run that finds no change writes nothing.
+- A lock, held from reading the baseline until the rename, keeps two runs apart.
+- It does not use the network, and sets `HOMEBREW_NO_AUTO_UPDATE=1`.
+
+Items are named like `formula:yazi`, `cask:ghostty` and `mise:python@3.15`. For
+mise, the part after `@` is the requested version, which keeps two installed
+series of one tool apart.
+
+A change is an upgrade, a revision-only change, a downgrade, an addition or a
+removal. Lists show upgrades and downgrades, and only count the revision-only
+changes. An item that could not be read is marked as undetermined and keeps its
+previous version, so that a failed read does not look like a removal. When
+`brew` or `mise` itself fails, that holds for every item that comes from it: an
+item is removed only when a list that was read successfully no longer has it.
+
+The record also keeps each item's repository and homepage, so that the notes of
+something removed later can still be found. Failing to get that metadata does
+not stop the versions from being recorded.
+
+Whether a formula is a dependency comes from `installed_on_request`.
+`brew leaves` is not used: it leaves out a formula that the user installed when
+another formula also depends on it.
+
+### Where versions come from
+
+| Item | Source |
+| --- | --- |
+| Formulae | `brew list --versions --json`: `linked_version`, or else `optlinked_version` |
+| Casks | `brew list --versions --json` |
+| Casks that update themselves | The app's `Info.plist` |
+| mise | `mise --version` and `mise ls --current --installed --json` |
+
+For a cask that updates itself, a change in either the display version or the
+build number is an update. The built-in table names the app, or the command to
+ask, where the cask's metadata does not lead to it.
+
+The mise commands run in the home directory. Which versions are current depends
+on the directory, so a project's own `mise.toml` could otherwise make tools
+appear removed.
+
+Items whose version is `latest` are left out.
+
+## Fetching release notes
+
+1. List the repository's releases through `gh api graphql`, newest first. The
+   same query returns their text.
+2. Find the tag that ends with the new version, without the revision that
+   Homebrew appends, such as the `_2` in `1.3.0_2`. What comes before the version
+   is the repository's tag prefix, such as `v` or `rust-v`. It must not end in a
+   digit or a dot: `v11.2.3` is not a tag for `1.2.3`.
+3. Take the stable releases with that prefix, from just after the old version up
+   to and including the new one. Versions are compared with digits and letters
+   split apart, so that `3.10` follows `3.9` and `3.8a` follows `3.8`. A
+   prerelease comes before its release. If the new version is a prerelease,
+   prereleases are included.
+4. Keep reading pages until one reaches the old version or the list ends. At a
+   fixed limit, stop and say that the result is partial.
+
+The result is one of fetched, partial, not found and failed, and each comes with
+a link. When no tag matches, bumpnotes says so instead of showing the notes of
+another version.
+
+Downgrades get only a link. At first, so do casks that update themselves, and
+projects whose release text is only a link to a changelog.
+
+## Showing text from outside
+
+Release notes are written by other people.
+
+- Control characters and terminal escape sequences are removed before display.
+- Only `https` links are opened.
+- The `fzf` preview command receives an internal number, never a name.
+
+## Checks
+
+`scripts/check` is the one entry point, for a terminal and for CI. CI runs it on
+Ubuntu only; macOS is covered by running it on a Mac before pushing. The tests
+use neither the network nor the Homebrew on the machine, and their data is made
+up instead of copied from a real one.
+
+The Claude Code hooks split the same checks by when they are useful:
+
+- After each edit, `format-python.sh` formats the file and sorts its imports. It
+  applies no other fix, because removing unused imports would delete one that
+  the next edit is about to use.
+- When Claude finishes, `check-changes.sh` lints and type-checks. Type errors
+  are normal halfway through a change to several files, so they wait until here.
+  It sends Claude back once, and leaves the rest to `scripts/check` and CI.

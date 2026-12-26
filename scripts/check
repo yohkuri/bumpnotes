@@ -1,0 +1,18 @@
+#!/bin/sh
+# Run every check that CI runs, except the commit messages. All of them run
+# even when one fails.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+status=0
+run() {
+  printf '==> %s\n' "$*"
+  "$@" || status=1
+}
+
+run uv run --locked ruff check .
+run uv run --locked ruff format --check .
+run uv run --locked ty check
+run uv run --locked python -m unittest discover -s tests
+run scripts/check-markdown
+exit "$status"

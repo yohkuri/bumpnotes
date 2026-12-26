@@ -1,0 +1,34 @@
+# The commitlint packages are released together and grouped to match. Nothing
+# else is: a group adds its name to the title of a single update, which can
+# take it past the 72 columns .commitlintrc.yml allows.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      commitlint:
+        patterns: ["@commitlint/*"]
+    commit-message:
+      prefix: build
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
