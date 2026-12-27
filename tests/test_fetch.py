@@ -307,25 +307,48 @@ class FetchTest(HistoryTest):
         self.update("formula:lib", "1", "2", dependency=True)
         self.assertEqual(self.fetch().stdout, "No updates to fetch.\n")
 
-    def test_reads_one_page_past_the_old_version(self):
-        self.update("formula:tool", "1.1.1", "1.3")
+    def test_reads_on_until_a_page_has_nothing_in_between(self):
+        self.update("formula:tool", "1.1.1", "1.4")
         self.publish(
-            [release("v1.3")],
+            [release("v1.4")],
             [release("v1.1.1")],
-            [release("v1.2"), release("v1.1")],
+            [release("v1.3"), release("v1.1")],
+            [release("v1.2")],
             [release("v1.0")],
+            [release("v0.9")],
         )
-        output = self.fetch(1).stdout
-        self.assertIn("   2 releases  ", output)
-        self.assertIn("── v1.2 ", output)
-        self.assertEqual(len(self.calls()), 3)
+        self.assertTrue(self.outcome().startswith("3 releases  "))
+        self.assertEqual(len(self.calls()), 5)
+
+    def test_does_not_show_the_notes_of_another_product(self):
+        for old, new, pages, expected in (
+            ("1.1", "1.2", [["lib-v1.2", "lib-v1.0", "v1.1"]], "not found (ambi"),
+            ("1.1", "1.2", [["v1.2", "v1.0", "lib-v1.1"]], "not found (ambi"),
+            # The old version of the same product can be on a later page.
+            ("2.1", "2.2", [["lib-v2.2", "v2.1"], ["lib-v2.1"]], "1 release  "),
+            # Or it was not released, and only looks like part of another tag.
+            ("1", "3", [["v3", "v2-rc1"]], "1 release  "),
+        ):
+            with self.subTest(pages=pages):
+                self.pages.clear()
+                self.publish(*([release(tag) for tag in page] for page in pages))
+                self.assertIn(expected, self.outcome_between(old, new))
+
+    def outcome_between(self, old, new):
+        """Give what is said about a new update between these versions."""
+        name = f"formula:tool{len(self.items)}"
+        self.update(name, old, new, repository="example/tool")
+        for path in (self.temp / "cache").rglob("*.json"):
+            path.unlink()
+        return self.outcomes(len(self.items))[0]
 
     def test_stops_at_the_limit(self):
         self.update("formula:tool", "1.0", "1.2")
         self.install("formula:tool", "1.3")
         self.record()
         self.publish(
-            [release("v1.2"), release("v1.3", draft=True)],
+            # That another product has the old version does not settle anything yet.
+            [release("v1.2"), release("v1.3", draft=True), release("lib-v1.0")],
             *([release(f"v0.{n}")] for n in range(20)),
         )
         self.assertEqual(
@@ -333,7 +356,7 @@ class FetchTest(HistoryTest):
             [
                 "1 release (partial)  https://github.example/v1.2",
                 # Everything that was looked at, including the draft.
-                "not found (in the latest 11 releases)"
+                "not found (in the latest 12 releases)"
                 "  https://github.com/example/tool/releases",
             ],
         )

@@ -74,6 +74,8 @@ def _check(record: Record) -> None:
     if datetime.fromisoformat(record["time"]).tzinfo is None:
         raise ValueError("the time has no time zone")
     check_versions(record["items"])
+    if not all(isinstance(name, str) for name in record["undetermined"]):
+        raise TypeError("not every undetermined item is a name")
     for change in record["changes"]:
         if change["kind"] in UPDATES:
             check_versions({side: change[side] for side in ("old", "new")})
@@ -83,7 +85,7 @@ def _check(record: Record) -> None:
 
 
 def next_record(last: Record | None, reading: Reading) -> Record | None:
-    """Give the record to write, or None when nothing changed."""
+    """Give the record to write, or None when there is nothing new to compare with."""
     if last is None and not reading.complete:
         # What is missing now would look newly installed the next time.
         raise HistoryError(
@@ -92,15 +94,21 @@ def next_record(last: Record | None, reading: Reading) -> Record | None:
     before: dict[str, Item] = last["items"] if last else {}
     # What was not read this time, such as the metadata, stays as it was.
     items = {name: before.get(name, {}) | new for name, new in reading.items.items()}
-    kept = {
-        name: item
-        for name, item in before.items()
-        if name in reading.undetermined or name.partition(":")[0] in reading.failed
-    }
-    items |= kept
-    changes = _changes(before, items) if last else []
-    if last and not changes:
+    kept = _not_read(before, reading)
+    items |= {name: before[name] for name in kept}
+    # Since the first record, these are installed without a known version.
+    unknown = set(last["undetermined"]) - before.keys() if last else set()
+    still_unknown = _not_read(unknown, reading) if last else reading.undetermined
+    # More than the versions counts here. The next record can depend on this one
+    # for the rest, such as whether a formula is a dependency.
+    if last and items == before and still_unknown == unknown:
         return None
+    changes = [
+        change
+        for change in (_changes(before, items) if last else [])
+        # Reading a version for the first time does not make the item new.
+        if change["item"] not in unknown
+    ]
     time = datetime.now(UTC)
     if last:
         # The records have to stay in order, even when the clock was set back.
@@ -109,8 +117,17 @@ def next_record(last: Record | None, reading: Reading) -> Record | None:
         "format": FORMAT,
         "time": time.isoformat(),
         "changes": changes,
-        "undetermined": sorted(kept),
+        "undetermined": sorted(kept | still_unknown),
         "items": dict(sorted(items.items())),
+    }
+
+
+def _not_read(names: Iterable[str], reading: Reading) -> set[str]:
+    """Give those of the names whose version could not be read this time."""
+    return {
+        name
+        for name in names
+        if name in reading.undetermined or name.partition(":")[0] in reading.failed
     }
 
 

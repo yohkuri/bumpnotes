@@ -34,7 +34,7 @@ class FetchError(Exception):
 
 
 class AmbiguousError(Exception):
-    """The new version has tags of more than one kind."""
+    """The releases may be those of another product."""
 
 
 @dataclass
@@ -60,6 +60,7 @@ class Result:
 def fetch(repository: str, old: str, new: str) -> Result:
     """Give the releases after the old version, up to and including the new one."""
     nodes: list[Node] = []
+    selected: list[Node] = []
     count = 0
     cursor = None
     reached = complete = False
@@ -68,14 +69,21 @@ def fetch(repository: str, old: str, new: str) -> Result:
             page = _page(repository, cursor)
             count += len(page["nodes"])
             nodes += (node for node in page["nodes"] if not node["isDraft"])
+            before = len(selected)
+            selected = select(nodes, old, new)
             # The list goes by when a release was created. A fix to an older
             # series can therefore come before releases that belong in between,
-            # so read one more page after the one that has the old version.
-            if reached or not page["pageInfo"]["hasNextPage"]:
+            # so after the old version, go on until a page has none of those.
+            if not page["pageInfo"]["hasNextPage"] or (
+                reached and len(selected) == before
+            ):
                 complete = True
                 break
             cursor = page["pageInfo"]["endCursor"]
             reached = _has_both(nodes, old, new)
+        # At the limit, the old version can still be further on.
+        if complete and _is_other_product(nodes, old, new):
+            raise AmbiguousError
         releases = [
             Release(
                 tag=node["tagName"],
@@ -83,7 +91,7 @@ def fetch(repository: str, old: str, new: str) -> Result:
                 url=node["url"],
                 text=node["description"] or "",
             )
-            for node in select(nodes, old, new)
+            for node in selected
         ]
     except FetchError as error:
         return Result("failed", reason=str(error))
@@ -139,9 +147,30 @@ def _has_both(nodes: list[Node], old: str, new: str) -> bool:
     )
 
 
+def _is_other_product(nodes: list[Node], old: str, new: str) -> bool:
+    """Tell whether only tags with another prefix have the old version."""
+    prefix = _find_prefix(nodes, new)
+    if prefix is None or _has_both(nodes, old, new):
+        return False
+    # v2-rc1 has the same prefix as v2, and is not a tag for 1.
+    others = [
+        node for node in nodes if not _version(node["tagName"], prefix)[:1].isdigit()
+    ]
+    return bool(_prefixes(others, old))
+
+
 def _find_prefix(nodes: list[Node], new: str) -> str | None:
+    """Give the prefix of the only product that has the new version."""
+    prefixes = _prefixes(nodes, new)
+    if len(prefixes) > 1:
+        # One repository can hold several products.
+        raise AmbiguousError
+    return prefixes.pop() if prefixes else None
+
+
+def _prefixes(nodes: list[Node], version: str) -> set[str]:
     """Give what comes before the version in the tags, such as "rust-v"."""
-    version = without_v(new)
+    version = without_v(version)
     prefixes = set()
     for node in nodes:
         tag = node["tagName"]
@@ -153,10 +182,7 @@ def _find_prefix(nodes: list[Node], new: str) -> str | None:
             continue
         # Projects start or stop using the "v" along the way.
         prefixes.add("" if prefix == "v" else prefix)
-    if len(prefixes) > 1:
-        # One repository can hold several products.
-        raise AmbiguousError
-    return prefixes.pop() if prefixes else None
+    return prefixes
 
 
 def _version(tag: str, prefix: str) -> str:

@@ -302,6 +302,49 @@ class RecordTest(CommandTest):
         self.assertEqual(self.versions()["cask:app"], "1.2")
         self.assertEqual(self.last()["undetermined"], ["cask:app"])
 
+    def test_does_not_take_what_becomes_readable_for_new(self):
+        app = cask("app", "1.0", updates=True)
+        warning = "could not read the version of cask:app"
+        self.brew([formula("tool", "1.0")], [app])
+        self.record(warning=warning)
+        self.assertEqual(self.last()["undetermined"], ["cask:app"])
+        self.assertEqual(self.record(warning=warning), "No changes.\n")
+        self.assertEqual(len(self.files()), 1)
+        # It is still known after a run that could not read any cask.
+        self.command("brew", "exit 1")
+        self.mise({"node": tool(("26", "26.1.0"))})
+        self.record(warning="exit status 1")
+        self.assertEqual(self.last()["undetermined"], ["cask:app", "formula:tool"])
+        for version in ("1.2", "1.3"):
+            app = cask("app", "1.0", app=(version, "7"), updates=True)
+            self.brew([formula("tool", "1.0")], [app])
+            output = self.record()
+            self.assertEqual(self.versions()["cask:app"], version)
+            if version == "1.2":
+                self.assertEqual(output, "No changes.\n")
+                self.assertEqual(self.changes(), {})
+        self.assertEqual(self.changes(), {"cask:app": ("upgrade", "1.2", "1.3")})
+
+    def test_forgets_an_unreadable_item_that_is_gone(self):
+        app = [cask("app", "1.0", updates=True)]
+        self.brew([formula("tool", "1.0")], app)
+        self.record(warning="cask:app")
+        self.brew([formula("tool", "1.0")])
+        self.assertEqual(self.record(), "No changes.\n")
+        self.brew([formula("tool", "1.0")], [cask("app", "1.0")])
+        self.record()
+        self.assertEqual(self.changes(), {"cask:app": ("addition", None, "1.0")})
+
+    def test_records_what_is_no_longer_a_dependency(self):
+        self.brew([formula("tool", "1.0", on_request=False)])
+        self.record()
+        self.brew([formula("tool", "1.0")])
+        self.assertEqual(self.record(), "No changes.\n")
+        self.assertEqual(self.changes(), {})
+        self.brew([formula("tool", "1.1")], info="exit 1")
+        self.record(warning="exit status 1")
+        self.assertIn("  tool  1.0 → 1.1\n", self.bumpnotes("list").stdout)
+
     def test_keeps_every_item_of_a_command_that_fails(self):
         self.mise({"node": tool(("26", "26.1.0"))})
         self.record()
@@ -369,6 +412,7 @@ class RecordTest(CommandTest):
             '{"format": 2}',
             '{"format": 1, "items": {}}',
             json.dumps(record | {"time": "2026-01-02T03:04:05"}),
+            json.dumps(record | {"undetermined": [1]}),
             json.dumps(record | {"items": {"formula:tool": {}}}),
             json.dumps(record | {"items": {"formula:tool": {"version": 1}}}),
         ):

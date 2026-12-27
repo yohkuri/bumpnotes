@@ -12,7 +12,7 @@ from bumpnotes import paths, releases
 from bumpnotes.releases import Release, Result
 
 # To be raised as well when other releases would be chosen than before.
-FORMAT = 1
+FORMAT = 2
 # Release notes are still edited after they are published.
 LIFETIME = timedelta(days=1)
 

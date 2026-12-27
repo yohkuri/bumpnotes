@@ -105,10 +105,10 @@ def _record(_: argparse.Namespace) -> int:
         _warn(
             f"could not read the version of {', '.join(sorted(reading.undetermined))}"
         )
-    if record is None:
-        print("No changes.")
-    elif last is None:
+    if record and last is None:
         print(f"Recorded {len(record['items'])} items to compare with next time.")
+    elif not record or not record["changes"]:
+        print("No changes.")
     else:
         kinds = Counter(change["kind"] for change in record["changes"])
         counts = (_count(count, kind) for kind, count in kinds.most_common())
