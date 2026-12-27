@@ -7,6 +7,7 @@ class SortKeyTest(unittest.TestCase):
     def test_orders_versions(self):
         for older, newer in (
             ("3.9", "3.10"),
+            ("3.01", "3.2"),
             ("3.8", "3.8a"),
             ("3.8a", "3.8b"),
             ("3.8a", "3.9"),

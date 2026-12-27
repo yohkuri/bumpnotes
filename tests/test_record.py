@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import plistlib
+import signal
 import subprocess
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest import mock
 
 from support import COMMAND, CommandTest
 
-from bumpnotes import history, installed
+from bumpnotes import checked, history, installed
 
 
 def formula(name, version, *, linked=True, opt=None, on_request=True, **urls):
@@ -105,7 +106,7 @@ class RecordTest(CommandTest):
         return result.stdout
 
     def last(self):
-        return json.loads(self.files()[-1].read_text())
+        return checked.load(self.files()[-1].read_bytes())
 
     def versions(self):
         return {name: item["version"] for name, item in self.last()["items"].items()}
@@ -157,7 +158,7 @@ class RecordTest(CommandTest):
             },
         )
         record = self.last()
-        self.assertEqual((record["format"], record["changes"]), (1, []))
+        self.assertEqual((record["format"], record["changes"]), (2, []))
         items = record["items"]
         self.assertEqual(
             items["formula:tool"],
@@ -284,7 +285,7 @@ class RecordTest(CommandTest):
             self.assertEqual((item["version"], item["build"]), ("1.2", "101"))
             path.unlink()
             reading = installed.read_installed()
-            self.assertEqual(reading.undetermined, {"cask:tailscale-app"})
+            self.assertEqual(reading.undetermined, {"cask:tailscale-app": {}})
             for broken in (b"", b"<plist>", plistlib.dumps({})):
                 with (
                     self.subTest(broken=broken),
@@ -301,6 +302,49 @@ class RecordTest(CommandTest):
         self.assertEqual(self.changes(), {"formula:new": ("addition", None, "1.0")})
         self.assertEqual(self.versions()["cask:app"], "1.2")
         self.assertEqual(self.last()["undetermined"], ["cask:app"])
+
+    def test_does_not_take_what_becomes_readable_for_new(self):
+        app = cask("app", "1.0", updates=True)
+        warning = "could not read the version of cask:app"
+        self.brew([formula("tool", "1.0")], [app])
+        self.record(warning=warning)
+        self.assertEqual(self.last()["undetermined"], ["cask:app"])
+        self.assertEqual(self.record(warning=warning), "No changes.\n")
+        self.assertEqual(len(self.files()), 1)
+        # It is still known after a run that could not read any cask.
+        self.command("brew", "exit 1")
+        self.mise({"node": tool(("26", "26.1.0"))})
+        self.record(warning="exit status 1")
+        self.assertEqual(self.last()["undetermined"], ["cask:app", "formula:tool"])
+        for version in ("1.2", "1.3"):
+            app = cask("app", "1.0", app=(version, "7"), updates=True)
+            self.brew([formula("tool", "1.0")], [app])
+            output = self.record()
+            self.assertEqual(self.versions()["cask:app"], version)
+            if version == "1.2":
+                self.assertEqual(output, "No changes.\n")
+                self.assertEqual(self.changes(), {})
+        self.assertEqual(self.changes(), {"cask:app": ("upgrade", "1.2", "1.3")})
+
+    def test_forgets_an_unreadable_item_that_is_gone(self):
+        app = [cask("app", "1.0", updates=True)]
+        self.brew([formula("tool", "1.0")], app)
+        self.record(warning="cask:app")
+        self.brew([formula("tool", "1.0")])
+        self.assertEqual(self.record(), "No changes.\n")
+        self.brew([formula("tool", "1.0")], [cask("app", "1.0")])
+        self.record()
+        self.assertEqual(self.changes(), {"cask:app": ("addition", None, "1.0")})
+
+    def test_records_what_is_no_longer_a_dependency(self):
+        self.brew([formula("tool", "1.0", on_request=False)])
+        self.record()
+        self.brew([formula("tool", "1.0")])
+        self.assertEqual(self.record(), "No changes.\n")
+        self.assertEqual(self.changes(), {})
+        self.brew([formula("tool", "1.1")], info="exit 1")
+        self.record(warning="exit status 1")
+        self.assertIn("  tool  1.0 → 1.1\n", self.bumpnotes("list").stdout)
 
     def test_keeps_every_item_of_a_command_that_fails(self):
         self.mise({"node": tool(("26", "26.1.0"))})
@@ -324,10 +368,36 @@ class RecordTest(CommandTest):
         output = self.record(status=1, warning="no version could be read")
         self.assertEqual(output, "")
 
+    def test_keeps_the_rest_of_an_item_without_a_version(self):
+        self.brew([formula("tool", "1.0", on_request=False)])
+        self.record()
+        listed, info = formula("tool", "1.0", stable="https://github.com/example/tool")
+        self.brew(
+            [(listed | {"linked_version": None, "optlinked_version": None}, info)]
+        )
+        self.record(warning="could not read the version of formula:tool")
+        self.brew([formula("tool", "1.1")], info="exit 1")
+        self.record(warning="exit status 1")
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
+        item = self.last()["items"]["formula:tool"]
+        self.assertEqual(
+            (item["dependency"], item["repository"]), (False, "example/tool")
+        )
+
+    def test_records_odd_versions(self):
+        odd = "9" * 5000 + "\ud800"
+        for version in ("1.0", odd, odd + "1"):
+            self.brew([formula("tool", version)])
+            self.record()
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", odd, odd + "1")})
+
     def test_does_not_record_a_version_that_is_not_text(self):
         self.record()
         self.brew([formula("tool", "1.0"), formula("new", 11)])
         output = self.record(warning="formula:new has version 11")
+        self.assertEqual(output, "No changes.\n")
+        self.brew(casks=[cask("app", "1.0", app=("1.2", []), updates=True)])
+        output = self.record(warning="cask:app has version '1.2' and build []")
         self.assertEqual(output, "No changes.\n")
 
     def test_records_formulae_without_the_metadata(self):
@@ -360,10 +430,18 @@ class RecordTest(CommandTest):
     def test_refuses_a_record_it_does_not_understand(self):
         self.record()
         path = self.files()[0]
-        for text in ("", "[]", "{}", '{"format": 1}', '{"format": 2}'):
+        written = path.read_text()
+        damaged = f"{path} is damaged"
+        for text, warning in (
+            ("", damaged),
+            ("{}", damaged),
+            (written[:-1], damaged),
+            (written.replace('"1.0"', '"1.1"'), damaged),
+            (checked.dump({"format": 1}).decode(), "has format 1, not 2"),
+        ):
             with self.subTest(text=text):
                 path.write_text(text)
-                self.record(status=1, warning=str(path))
+                self.record(status=1, warning=warning)
                 self.assertEqual([file.read_text() for file in self.files()], [text])
 
     def test_keeps_the_order_when_the_clock_was_set_back(self):
@@ -390,6 +468,16 @@ class RecordTest(CommandTest):
         self.record()
         self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
 
+    def test_starts_nothing_after_an_interruption(self):
+        self.command(
+            "mise",
+            'if [ "$1" = --version ]; then kill -INT $PPID; sleep 0.5; echo 1.0\n'
+            f"else touch '{self.temp / 'listed'}'; echo '{{}}'; fi",
+        )
+        self.record(status=-signal.SIGINT)
+        self.assertFalse((self.temp / "listed").exists())
+        self.assertEqual(self.files(), [])
+
     def test_waits_for_another_run(self):
         self.record()
         with (self.state / "lock").open("w") as lock:
@@ -406,7 +494,9 @@ class RecordTest(CommandTest):
             # It has to read both sides after the wait, not before it.
             self.brew([formula("tool", "1.2")])
             path = self.files()[0]
-            path.write_text(path.read_text().replace('"1.0"', '"1.1"'))
+            record = checked.load(path.read_bytes())
+            record["items"]["formula:tool"]["version"] = "1.1"
+            path.write_bytes(checked.dump(record))
         process.communicate()
         self.assertEqual(process.returncode, 0)
         self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.1", "1.2")})

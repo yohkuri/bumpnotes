@@ -65,7 +65,12 @@ would look newly installed the next time.
 - Each file holds the version of its format. File names start with the time in
   UTC and sort in that order, and the last one is the baseline. After the clock
   was set back, a record takes the time right after the one before it.
-- A run that finds no change writes nothing.
+- Each file also holds a checksum of its content. A record that was damaged, or
+  changed by hand, is refused instead of compared with or listed.
+- A run that finds nothing new to compare with writes nothing. When only
+  something other than a version is new, such as a formula that is no longer
+  just a dependency, it writes a record without changes: the next run may not be
+  able to read that, and then takes it from the last record.
 - A lock, held from reading the baseline until the rename, keeps two runs apart.
 - It needs no network, and turns off Homebrew's automatic update and analytics
   for its own calls. Homebrew still tries a download when its cached list of
@@ -77,9 +82,12 @@ series of one tool apart.
 
 A change is an upgrade, a revision-only change, a downgrade, an addition or a
 removal. An item that could not be read is marked as undetermined and keeps its
-previous version, so that a failed read does not look like a removal. When
-`brew` or `mise` itself fails, that holds for every item that comes from it: an
-item is removed only when a list that was read successfully no longer has it.
+previous version, so that a failed read does not look like a removal. The rest of
+what is known about it is still updated. When `brew` or `mise` itself fails, that
+holds for every item that comes from it: an item is removed only when a list that
+was read successfully no longer has it. An item whose version could not be read
+for the first record is marked as well, so that it does not look like an addition
+once it can be read.
 
 The record also keeps each item's repository and homepage, so that the notes of
 something removed later can still be found. When that metadata cannot be read,
@@ -142,20 +150,24 @@ out.
    same query returns their text.
 2. Find the tag that ends with the new version, without the revision that
    Homebrew appends, such as the `_2` in `1.3.0_2`. What comes before the version
-   is the repository's tag prefix, such as `v` or `rust-v`. It must not end in a
-   digit or a dot: `v11.2.3` is not a tag for `1.2.3`. A plain `v` counts as no
-   prefix, because projects start or stop using it. With more than one prefix
-   left, the repository holds several products, and none is chosen.
+   is the repository's tag prefix, such as `rust-` in `rust-v1.3.0`. It must not
+   end in a digit or a dot, or with a part of a version: `v11.2.3` is not a tag
+   for `1.2.3`, and `v2-rc1` not one for `1`. A `v` right before the version is
+   not part of it, because projects start or stop using it. With more than one
+   prefix, the repository holds several products, and none is chosen. The same
+   goes when only tags with another prefix have the old version. That also leaves
+   out the notes of the one update in which a project changed its prefix, because
+   the notes of another product would be worse than a link.
 3. Take the stable releases with that prefix, from just after the old version up
    to and including the new one. Versions are compared with digits and letters
    split apart, so that `3.10` follows `3.9` and `3.8a` follows `3.8`. A
    prerelease comes before its release. If the new version is a prerelease,
    prereleases are included. Either the flag on GitHub or the version itself
    makes it one, because not every project sets the flag.
-4. Keep reading pages until the old version was found, and then one more. The
-   list goes by when a release was created, so a fix to an older series can come
-   before releases that belong in between. At a limit of ten pages, stop and say
-   that the result is partial.
+4. Keep reading pages until the old version was found, and then until a page has
+   no release in between. The list goes by when a release was created, so a fix
+   to an older series can come before releases that belong in between. At a limit
+   of ten pages, stop and say that the result is partial.
 
 Drafts are ignored. Without a release of the new version itself, there are no
 notes to show: those in between would pass for the notes of the new version.
@@ -165,7 +177,7 @@ The result is one of these, with a link wherever one is known:
 | Result | Meaning |
 | --- | --- |
 | fetched | All the releases in the range |
-| partial | The limit was reached before the old version |
+| partial | The limit was reached first, so some can be missing |
 | not found | No release of the new version, or no way to tell which it is |
 | failed | `gh` failed; the exit status is 1, after showing the rest |
 | link only | Nothing was fetched |
@@ -178,7 +190,8 @@ edited after they are published. When fetching them again fails, the old ones
 are shown and marked as such. When they are no longer found, they are dropped.
 The cache goes by the repository and the versions, not by the number of the
 update. It holds the text as it was written, so that a change to how text is
-cleaned also reaches what was fetched before.
+cleaned also reaches what was fetched before. A damaged file is fetched again,
+which its checksum tells.
 
 ## Showing text from outside
 

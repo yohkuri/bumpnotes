@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import signal
 import sys
 from collections import Counter
 from datetime import datetime
@@ -19,6 +20,11 @@ WORKERS = 8
 
 
 def main() -> int:
+    # Let Ctrl-C end this at once. As an exception, it would only reach the main
+    # thread, and the others would go on. What a shell runs in the background
+    # keeps ignoring it.
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     parser = argparse.ArgumentParser(
         prog="bumpnotes",
         description="Read what changed in the software an update just upgraded.",
@@ -61,8 +67,6 @@ def main() -> int:
             return arguments.run(arguments)
         finally:
             sys.stdout.flush()
-    except KeyboardInterrupt:
-        return 130
     except BrokenPipeError:
         # Whatever read the output, such as head, has seen enough. Python would
         # complain when it flushes the rest at the end.
@@ -106,10 +110,10 @@ def _record(_: argparse.Namespace) -> int:
         _warn(
             f"could not read the version of {', '.join(sorted(reading.undetermined))}"
         )
-    if record is None:
-        print("No changes.")
-    elif last is None:
+    if record and last is None:
         print(f"Recorded {len(record['items'])} items to compare with next time.")
+    elif not record or not record["changes"]:
+        print("No changes.")
     else:
         kinds = Counter(change["kind"] for change in record["changes"])
         counts = (_count(count, kind) for kind, count in kinds.most_common())
@@ -184,13 +188,9 @@ def _fetch(arguments: argparse.Namespace) -> int:
 
 
 def _fetch_all(keys: set[sources.Key]) -> dict[sources.Key, Result]:
-    pool = ThreadPoolExecutor(WORKERS)
-    try:
+    with ThreadPoolExecutor(WORKERS) as pool:
         fetched = pool.map(lambda key: cache.fetch(*key), keys)
         return dict(zip(keys, fetched, strict=True))
-    finally:
-        # Do not go on with the rest after Ctrl-C.
-        pool.shutdown(cancel_futures=True)
 
 
 def _heading(update: updates.Update, source: sources.Source, result: Result) -> str:

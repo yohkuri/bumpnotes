@@ -162,9 +162,9 @@ class ListTest(HistoryTest):
         for version in range(1, 5):
             self.install(formula_tool=formula(str(version)))
         path = self.files()[1]
-        path.write_text("{")
+        path.write_text(path.read_text().replace("upgrade", "removal"))
         result = self.bumpnotes("list", "-n1", status=1)
-        self.assertIn(str(path), result.stderr)
+        self.assertIn(f"{path} is damaged", result.stderr)
 
     def test_refuses_a_number_that_is_not_positive(self):
         for number in ("0", "-1", "x"):
