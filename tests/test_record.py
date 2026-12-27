@@ -60,9 +60,6 @@ class RecordTest(CommandTest):
         self.brew([formula("tool", "1.0")])
         self.mise({})
 
-    def command(self, name, script):
-        super().command(name, f"#!/bin/sh\n{script}\n")
-
     def answer(self, name, value):
         (self.temp / name).write_text(json.dumps(value))
         return f"cat '{self.temp / name}'"
@@ -77,7 +74,7 @@ class RecordTest(CommandTest):
             "formulae": [info for _, info in formulae],
             "casks": [info for _, info in casks],
         }
-        self.command(
+        self.shell_command(
             "brew",
             '[ "$HOMEBREW_NO_AUTO_UPDATE$HOMEBREW_NO_ANALYTICS" = 11 ] || exit 9\n'
             'case "$*" in\n'
@@ -87,7 +84,7 @@ class RecordTest(CommandTest):
         )
 
     def mise(self, tools):
-        self.command(
+        self.shell_command(
             "mise",
             f"[ \"$(pwd -P)\" = '{self.home.resolve()}' ] || exit 9\n"
             '[ "$MISE_OFFLINE${MISE_NODE_VERSION-}" = 1 ] || exit 9\n'
@@ -252,7 +249,7 @@ class RecordTest(CommandTest):
         self.assertEqual(self.last()["changes"][0]["new"]["build"], "8")
 
     def test_asks_the_command_of_a_cask_without_an_app(self):
-        self.command("copilot", "echo 'Copilot CLI 1.0.64.'")
+        self.shell_command("copilot", "echo 'Copilot CLI 1.0.64.'")
         self.brew(casks=[cask("copilot-cli", "1.0.18", updates=True)])
         self.record()
         item = self.last()["items"]["cask:copilot-cli"]
@@ -312,7 +309,7 @@ class RecordTest(CommandTest):
         self.assertEqual(self.record(warning=warning), "No changes.\n")
         self.assertEqual(len(self.files()), 1)
         # It is still known after a run that could not read any cask.
-        self.command("brew", "exit 1")
+        self.shell_command("brew", "exit 1")
         self.mise({"node": tool(("26", "26.1.0"))})
         self.record(warning="exit status 1")
         self.assertEqual(self.last()["undetermined"], ["cask:app", "formula:tool"])
@@ -356,7 +353,7 @@ class RecordTest(CommandTest):
             'echo \'{"formulae": {}, "casks": []}\'',
         ):
             with self.subTest(script=script):
-                self.command("brew", script)
+                self.shell_command("brew", script)
                 self.assertEqual(self.record(warning="bumpnotes: "), "No changes.\n")
         self.mise({"node": tool(("26", "26.2.0"))})
         self.record(warning="bumpnotes: ")
@@ -416,7 +413,7 @@ class RecordTest(CommandTest):
     def test_starts_only_from_a_complete_record(self):
         self.brew([formula("tool", "1.0")], info="exit 1")
         self.record(status=1, warning="has to be complete")
-        self.command("brew", "printf 'a\\033[31mb' >&2; exit 1")
+        self.shell_command("brew", "printf 'a\\033[31mb' >&2; exit 1")
         self.record(status=1, warning="failed: ab\n")
         self.assertEqual(self.files(), [])
 
@@ -469,7 +466,7 @@ class RecordTest(CommandTest):
         self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
 
     def test_starts_nothing_after_an_interruption(self):
-        self.command(
+        self.shell_command(
             "mise",
             'if [ "$1" = --version ]; then kill -INT $PPID; sleep 0.5; echo 1.0\n'
             f"else touch '{self.temp / 'listed'}'; echo '{{}}'; fi",

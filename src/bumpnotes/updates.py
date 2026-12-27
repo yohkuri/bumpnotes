@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from itertools import count
 from pathlib import Path
 
@@ -12,6 +13,10 @@ from bumpnotes.installed import Item
 
 class UnknownNumberError(Exception):
     """No update has the number."""
+
+
+class ChangedHistoryError(Exception):
+    """The numbers do not stand for the same updates any more."""
 
 
 @dataclass
@@ -30,6 +35,10 @@ class Update:
     item: Item
 
     @property
+    def build_only(self) -> bool:
+        return self.old["version"] == self.new["version"]
+
+    @property
     def dependency(self) -> bool:
         return self.item.get("dependency") is True
 
@@ -42,9 +51,10 @@ class Run:
     updates: list[Update]
     revisions: int
 
-    @property
-    def requested(self) -> list[Update]:
-        """The updates of what is not only a dependency."""
+    def visible(self, *, dependencies: bool = False) -> list[Update]:
+        """Give the updates, without those of what is only a dependency by default."""
+        if dependencies:
+            return self.updates
         return [update for update in self.updates if not update.dependency]
 
 
@@ -71,6 +81,19 @@ def read_runs(directory: Path) -> list[Run]:
     return runs
 
 
+def position(runs: list[Run]) -> str:
+    """Tell which runs these are, to compare a later reading with."""
+    times = " ".join(run.time.isoformat() for run in runs)
+    return f"{len(runs)} {sha256(times.encode()).hexdigest()}"
+
+
+def check_position(runs: list[Run], given: str) -> None:
+    """Refuse a history in which more has changed than new records at the end."""
+    number = given.partition(" ")[0]
+    if not number.isdecimal() or position(runs[: int(number)]) != given:
+        raise ChangedHistoryError("the history has changed, so start browse again")
+
+
 def since(runs: list[Run], number: int) -> list[Run]:
     """Give the runs from the one that is this many back.
 
@@ -78,7 +101,7 @@ def since(runs: list[Run], number: int) -> list[Run]:
     the others in between and after them are included.
     """
     for index in range(len(runs) - 1, -1, -1):
-        if runs[index].requested:
+        if runs[index].visible():
             number -= 1
             if number == 0:
                 return runs[index:]
@@ -87,7 +110,7 @@ def since(runs: list[Run], number: int) -> list[Run]:
 
 def latest(runs: list[Run]) -> Run | None:
     """Give the last run that updated more than dependencies."""
-    return next((run for run in reversed(runs) if run.requested), None)
+    return next((run for run in reversed(runs) if run.visible()), None)
 
 
 def find(runs: list[Run], numbers: Iterable[int]) -> list[Update]:

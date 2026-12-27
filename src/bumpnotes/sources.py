@@ -3,9 +3,9 @@
 import re
 import tomllib
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from bumpnotes import paths
+from bumpnotes import display, paths
 from bumpnotes.installed import REPOSITORY
 from bumpnotes.updates import Update
 from bumpnotes.versions import without_revision
@@ -22,6 +22,12 @@ _BUILT_IN = {
     "mise:python": "https://docs.python.org/release/{version}/whatsnew/changelog.html",
     "mise:uv": "astral-sh/uv",
 }
+
+# Without a user name, which could pass for the address.
+_LINK = re.compile(
+    r"(?ai:https)://(?:[\w.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?"
+    r"(?:[/?#]\S*)?"
+)
 
 # A repository, and the old and the new version as the project itself writes them.
 type Key = tuple[str, str, str]
@@ -51,12 +57,27 @@ def read_own() -> dict[str, str]:
     for name, source in own.items():
         if not (
             isinstance(source, str)
-            and re.fullmatch(rf"{REPOSITORY}|https://[^\s/]\S*", source)
+            and (re.fullmatch(REPOSITORY, source) or is_link(_expand(source, "1")))
         ):
             raise SourcesError(
                 f"{path}: {name!r} is neither an owner/repository nor an https URL"
             )
     return own
+
+
+def is_link(url: str) -> bool:
+    """Tell whether this can be opened, and is shown as it is."""
+    if not _LINK.fullmatch(url) or display.clean(url) != url:
+        return False
+    try:
+        # This also checks an address in brackets.
+        return urlsplit(url).port != 0
+    except ValueError:
+        return False
+
+
+def _expand(url: str, version: str) -> str:
+    return url.replace("{version}", quote(version, safe="", errors="replace"))
 
 
 def find(own: dict[str, str], update: Update) -> Source:
@@ -67,13 +88,12 @@ def find(own: dict[str, str], update: Update) -> Source:
         name = name.rpartition("@")[0] or name
     new = without_revision(name, update.new["version"])
     source = own.get(name) or _BUILT_IN.get(name) or item.get("repository")
-    if source is None:
-        homepage = item.get("homepage") or ""
-        return Source(None, homepage if homepage.startswith("https://") else None)
-    if source.startswith("https://"):
-        return Source(None, source.replace("{version}", quote(new)))
+    if source is None or "://" in source:
+        link = _expand(source, new) if source else item.get("homepage") or ""
+        return Source(None, link if is_link(link) else None)
     url = f"https://github.com/{source}/releases"
-    if update.kind == "downgrade" or item.get("self_updating"):
+    # When only the build differs, no release has the difference.
+    if update.kind == "downgrade" or update.build_only:
         return Source(None, url)
     old = without_revision(name, update.old["version"])
     return Source((source, old, new), url)

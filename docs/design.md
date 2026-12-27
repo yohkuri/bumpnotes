@@ -1,7 +1,6 @@
 # Design
 
-This describes what bumpnotes is meant to do. Of the commands, only `browse`
-does not exist yet.
+This describes what bumpnotes is meant to do.
 
 ## Goals
 
@@ -17,8 +16,9 @@ summaries.
 ## Implementation
 
 - Python, with the standard library only.
-- `gh`, `fzf` and `bat` are called as external commands. Without `fzf` or `bat`,
-  the output is plain.
+- `gh`, `fzf` and `bat` are called as external commands. Without `bat`, the
+  output is plain. Only `browse` needs `fzf`, and `list` and `fetch` do the same
+  without it.
 - Installed with `uv tool install`, on a Python that uv manages. A Python from
   mise could disappear in a `mise upgrade` or `mise prune`.
 - There are no releases. `main` is what gets installed.
@@ -82,12 +82,12 @@ series of one tool apart.
 
 A change is an upgrade, a revision-only change, a downgrade, an addition or a
 removal. An item that could not be read is marked as undetermined and keeps its
-previous version, so that a failed read does not look like a removal. The rest of
-what is known about it is still updated. When `brew` or `mise` itself fails, that
-holds for every item that comes from it: an item is removed only when a list that
-was read successfully no longer has it. An item whose version could not be read
-for the first record is marked as well, so that it does not look like an addition
-once it can be read.
+previous version, so that a failed read does not look like a removal. The rest
+of what is known about it is still updated. When `brew` or `mise` itself fails,
+that holds for every item that comes from it: an item is removed only when a
+list that was read successfully no longer has it. An item whose version could
+not be read for the first record is marked as well, so that it does not look
+like an addition once it can be read.
 
 The record also keeps each item's repository and homepage, so that the notes of
 something removed later can still be found. When that metadata cannot be read,
@@ -149,25 +149,34 @@ out.
 1. List the repository's releases through `gh api graphql`, newest first. The
    same query returns their text.
 2. Find the tag that ends with the new version, without the revision that
-   Homebrew appends, such as the `_2` in `1.3.0_2`. What comes before the version
-   is the repository's tag prefix, such as `rust-` in `rust-v1.3.0`. It must not
-   end in a digit or a dot, or with a part of a version: `v11.2.3` is not a tag
-   for `1.2.3`, and `v2-rc1` not one for `1`. A `v` right before the version is
-   not part of it, because projects start or stop using it. With more than one
-   prefix, the repository holds several products, and none is chosen. The same
-   goes when only tags with another prefix have the old version. That also leaves
-   out the notes of the one update in which a project changed its prefix, because
-   the notes of another product would be worse than a link.
+   Homebrew appends, such as the `_2` in `1.3.0_2`. What comes before the
+   version is the repository's tag prefix, such as `rust-` in `rust-v1.3.0`. It
+   must not end in a digit or a dot, or have a part of a version in it:
+   `v11.2.3` is not a tag for `1.2.3`, `v2-rc1` not one for `1`, and neither
+   `Beta1.2` nor `v2.0+build1.2` one for `1.2`. A `v` right before the digits is
+   not part of it, because projects start or stop using it. It does separate
+   them from a name that ends in a digit: `tool1v2.0` is a tag for `2.0`. A
+   version that is only a number of up to three digits has to stand on its own,
+   without any other digit or the name of a prerelease in front: `2` can also be
+   the end of `r3-rc2` or `v1.0+build2`. With more than one prefix, the
+   repository holds several products, and none is chosen, also when one of them
+   is a name with a digit in front of such a short version. The same goes when
+   only tags with another prefix have the old version. That also leaves out the
+   notes of the one update in which a project changed its prefix, because the
+   notes of another product would be worse than a link.
 3. Take the stable releases with that prefix, from just after the old version up
    to and including the new one. Versions are compared with digits and letters
    split apart, so that `3.10` follows `3.9` and `3.8a` follows `3.8`. A
-   prerelease comes before its release. If the new version is a prerelease,
-   prereleases are included. Either the flag on GitHub or the version itself
-   makes it one, because not every project sets the flag.
+   prerelease comes before its release. What follows a `+` does not make it one.
+   If the new version is a prerelease, prereleases are included. Either the flag
+   on GitHub or the version itself makes it one, because not every project sets
+   the flag.
 4. Keep reading pages until the old version was found, and then until a page has
    no release in between. The list goes by when a release was created, so a fix
-   to an older series can come before releases that belong in between. At a limit
-   of ten pages, stop and say that the result is partial.
+   to an older series can come before releases that belong in between. At a
+   limit of ten pages, stop and say that the result is partial. That another
+   product has the old version does not count then, because it can also be on a
+   later page.
 
 Drafts are ignored. Without a release of the new version itself, there are no
 notes to show: those in between would pass for the notes of the new version.
@@ -182,16 +191,79 @@ The result is one of these, with a link wherever one is known:
 | failed | `gh` failed; the exit status is 1, after showing the rest |
 | link only | Nothing was fetched |
 
-Downgrades and casks that update themselves get only a link for now, and so does
-everything whose source is a page.
+Downgrades get only a link, and so do updates in which only the build number
+differs, and everything whose source is a page.
 
 Fetched and partial results are kept for a day, because release notes are still
 edited after they are published. When fetching them again fails, the old ones
 are shown and marked as such. When they are no longer found, they are dropped.
+
+That nothing was found is kept for ten minutes, with the reason. The release can
+still come, but looking through ten pages takes several seconds, which `browse`
+would otherwise spend each time the update is chosen. After that, a failure is
+shown as one. Failures are not kept, and leave the cache as it is.
+
+A lock for each file, held while fetching, keeps two runs apart that want the
+same notes, such as the preview and the full text. The second one waits, and
+then takes what the first one has fetched. Without a cache that can be written,
+both fetch. When only the new result cannot be written, the old one is deleted,
+or at least emptied where the directory does not allow that. Otherwise, it would
+come back later. The files are readable only by the user, because a repository
+can be private.
+
 The cache goes by the repository and the versions, not by the number of the
 update. It holds the text as it was written, so that a change to how text is
-cleaned also reaches what was fetched before. A damaged file is fetched again,
-which its checksum tells.
+cleaned also reaches what was fetched before. A file is fetched again when its
+checksum tells that it is damaged, or when it is for another repository or other
+versions than its name says. One in an older format is not used either, not even
+when GitHub cannot be reached: the format also changes when other releases would
+be chosen than before.
+
+## Browsing
+
+`bumpnotes browse` gives every recorded update to `fzf`, with the latest next to
+the prompt. Dependencies are left out unless `--all` is given. There is no limit
+on how far back it goes, because `fzf` searches, and the numbers take the whole
+history anyway.
+
+The preview and the full text both come from `bumpnotes fetch`, and the browser
+is opened by `bumpnotes open`. Each reads the whole history again to find the
+number, which takes a fraction of a second even with a thousand records. They
+also compare the times of the records that were there when `browse` started. If
+an old one has been deleted since, they refuse the number, because it can stand
+for another update.
+
+- Notes are fetched when an update is chosen, and not ahead of that. `fzf` ends
+  the command of an update that was passed over. Running `bumpnotes fetch` first
+  fetches those of the latest run together. Until the notes are there, the
+  preview says so, instead of still showing those of the update before.
+- The full text always opens in a pager, even if it is short, because `fzf`
+  covers what was only printed. That is `less`, which gets the text with the
+  colors of `bat`, or without them if `bat` is missing or fails. The preview is
+  drawn again afterwards, because it can have failed before.
+- Of the user's own settings, only the colors of `fzf`, the theme of `bat`, and
+  the mouse and the keys in `less` apply here. There are too many others that
+  would change the rows, the keys or the search, show something else than the
+  notes, or close the pager at once. `fetch` on its own leaves all that to `bat`.
+- `fzf` waits until the browser was opened. In the background, that would be lost
+  when `browse` is left right away. `open` gets ten seconds to answer, after a
+  fraction of a second to find the link. Keys pressed meanwhile, such as Esc or
+  another Ctrl-O, only count afterwards, one after the other. If `open` does not
+  answer, each Ctrl-O therefore adds another ten seconds. If it fails, the header
+  says why, and for which update. A long name or reason is cut off there, and
+  `bumpnotes open` shows all of it.
+- The commands run on the same Python as `browse`, and import nothing from the
+  current directory.
+- `browse` outlasts Ctrl-C and the closing of the terminal until `fzf` has
+  ended. Otherwise `fzf` could stay behind. That the terminal closes can reach
+  only `browse`, so it tells `fzf` as well, about a second later. What is still
+  being fetched then can go on until it is done, but a pager does not stay open
+  after that.
+
+`bumpnotes open` never asks GitHub, so that it does not wait or fail with it. It
+opens the release of the new version if that is in the cache, however old, and
+otherwise the page that is known. The pages are opened one at a time, to know
+which one failed. When `open` does not answer, the rest are not tried.
 
 ## Showing text from outside
 
@@ -201,7 +273,11 @@ messages that other commands give.
 - Control characters, terminal escape sequences and characters that change the
   direction of the text are removed before display, whether it goes to a
   terminal, a pager or a pipe.
-- Only `https` links are opened.
+- What has to stay on one line, such as a version, is put on one.
+- As the link of an update, only a valid `https` one is shown and opened, and
+  none with characters that would be removed. Instead of any other link to a
+  release, the page that is known is used. Links in the text of the notes stay
+  as they are.
 - The `fzf` preview command receives an internal number, never a name.
 
 ## Checks
@@ -209,7 +285,10 @@ messages that other commands give.
 `scripts/check` is the one entry point, for a terminal and for CI. CI runs it on
 Ubuntu only; macOS is covered by running it on a Mac before pushing. The tests
 use neither the network nor the Homebrew on the machine, and their data is made
-up instead of copied from a real one.
+up instead of copied from a real one. Most of them replace the other commands
+with scripts, except for `less`, which `bumpnotes` takes from the system. Those
+for the keys in `browse` need the real `fzf` and `bat` as well, and are skipped
+where one is missing, as in CI.
 
 The Claude Code hooks split the same checks by when they are useful:
 

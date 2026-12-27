@@ -2,21 +2,26 @@
 
 import argparse
 import os
+import shutil
 import signal
+import subprocess
 import sys
 from collections import Counter
 from datetime import datetime
 lazy from concurrent.futures import ThreadPoolExecutor
 
-from bumpnotes import display, history, updates
+from bumpnotes import commands, display, history, updates
 from bumpnotes.installed import Item, read_installed
 
-# Only fetch needs these, and the other commands start faster without them.
-lazy from bumpnotes import cache, sources
+# Not every command needs these, and the others start faster without them.
+lazy from bumpnotes import cache, picker, sources
 lazy from bumpnotes.releases import Release, Result
 
 # How many repositories to ask for releases at once.
 WORKERS = 8
+# The picker waits for it.
+OPEN_TIMEOUT = 10
+NAME_LIMIT = 60
 
 
 def main() -> int:
@@ -29,12 +34,12 @@ def main() -> int:
         prog="bumpnotes",
         description="Read what changed in the software an update just upgraded.",
     )
-    commands = parser.add_subparsers(required=True, metavar="COMMAND")
-    record = commands.add_parser(
+    subparsers = parser.add_subparsers(required=True, metavar="COMMAND")
+    record = subparsers.add_parser(
         "record", help="record the installed versions and what changed"
     )
     record.set_defaults(run=_record)
-    list_ = commands.add_parser("list", help="list the recorded updates")
+    list_ = subparsers.add_parser("list", help="list the recorded updates")
     list_.add_argument(
         "-n",
         dest="number",
@@ -43,24 +48,36 @@ def main() -> int:
         metavar="NUMBER",
         help="how many runs with updates to go back (default: %(default)s)",
     )
-    list_.add_argument(
-        "--all",
-        action="store_true",
-        help="also show formulae that are installed only as dependencies",
-    )
     list_.set_defaults(run=_list)
-    fetch = commands.add_parser(
+    fetch = subparsers.add_parser(
         "fetch", help="fetch the release notes for the recorded updates"
     )
-    fetch.add_argument(
-        "numbers",
-        nargs="*",
-        type=_positive,
-        metavar="NUMBER",
-        help="an update, as numbered by list"
-        " (default: the latest ones, without dependencies)",
-    )
     fetch.set_defaults(run=_fetch)
+    open_ = subparsers.add_parser(
+        "open", help="open the release notes in the browser, without fetching them"
+    )
+    open_.set_defaults(run=_open)
+    browse = subparsers.add_parser(
+        "browse", help="pick an update, and read its release notes"
+    )
+    browse.set_defaults(run=_browse)
+    for subcommand in (list_, browse):
+        subcommand.add_argument(
+            "--all",
+            action="store_true",
+            help="also show formulae that are installed only as dependencies",
+        )
+    for subcommand, nargs, default in (
+        (fetch, "*", " (default: the latest ones, without dependencies)"),
+        (open_, "+", ""),
+    ):
+        subcommand.add_argument(
+            "numbers",
+            nargs=nargs,
+            type=_positive,
+            metavar="NUMBER",
+            help="an update, as numbered by list" + default,
+        )
     try:
         try:
             arguments = parser.parse_args()
@@ -75,6 +92,7 @@ def main() -> int:
     except (
         OSError,
         history.HistoryError,
+        updates.ChangedHistoryError,
         updates.UnknownNumberError,
         sources.SourcesError,
     ) as error:
@@ -126,10 +144,10 @@ def _list(arguments: argparse.Namespace) -> int:
     blocks = []
     digits = width = 0
     for run in updates.since(runs, arguments.number):
-        shown = run.updates if arguments.all else run.requested
+        shown = run.visible(dependencies=arguments.all)
         rows = []
         for update in shown:
-            source, _, name = update.name.partition(":")
+            source, _, name = _line(update.name).partition(":")
             rows.append((update.number, source, name, _change(update)))
             digits = max(digits, len(str(update.number)))
             width = max(width, len(name))
@@ -150,19 +168,27 @@ def _list(arguments: argparse.Namespace) -> int:
         print(_minute(time))
         for number, source, name, change in rows:
             row = f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
-            print(display.clean(row))
+            print(row)
         if counts:
             print(f"  {'':{digits}}  {counts}")
     return 0
 
 
-def _fetch(arguments: argparse.Namespace) -> int:
+def _numbered_runs() -> list[updates.Run]:
+    """Give the runs, unless the numbers in the picker are for others."""
     runs = updates.read_runs(history.state_directory())
+    if position := picker.current_position():
+        updates.check_position(runs, position)
+    return runs
+
+
+def _fetch(arguments: argparse.Namespace) -> int:
+    runs = _numbered_runs()
     if arguments.numbers:
         chosen = updates.find(runs, arguments.numbers)
         blocks = []
     elif run := updates.latest(runs):
-        chosen = run.requested
+        chosen = run.visible()
         blocks = [_minute(run.time)]
     else:
         print("No updates to fetch.")
@@ -188,13 +214,100 @@ def _fetch(arguments: argparse.Namespace) -> int:
 
 
 def _fetch_all(keys: set[sources.Key]) -> dict[sources.Key, Result]:
+    if len(keys) <= 1:
+        return {key: cache.fetch(key) for key in keys}
     with ThreadPoolExecutor(WORKERS) as pool:
-        fetched = pool.map(lambda key: cache.fetch(*key), keys)
+        fetched = pool.map(cache.fetch, keys)
         return dict(zip(keys, fetched, strict=True))
 
 
+def _open(arguments: argparse.Namespace) -> int:
+    runs = _numbered_runs()
+    own = sources.read_own()
+    # Several updates can have the same page.
+    pages: dict[str, list[str]] = {}
+    status = 0
+    for update in updates.find(runs, arguments.numbers):
+        source = sources.find(own, update)
+        name = _line(update.name)
+        url = _url(source, cache.peek(source.key) if source.key else None)
+        if url:
+            pages.setdefault(url, []).append(name)
+        else:
+            _warn(f"there is no link for {name}")
+            status = 1
+    # One at a time, to know which one failed.
+    remaining = iter(pages.items())
+    for url, names in remaining:
+        try:
+            failure = _open_page(url)
+        except subprocess.TimeoutExpired:
+            # The others would only take as long again.
+            names += (name for _, more in remaining for name in more)
+            failure = 1, commands.timeout_message("open", OPEN_TIMEOUT)
+        if failure:
+            status, reason = failure
+            # The picker has little space, and some for the reason has to be left.
+            name = ", ".join(names)
+            if picker.current_position():
+                # A character takes no more columns than it has bytes.
+                name = name.encode()[:NAME_LIMIT].decode(errors="ignore")
+            _warn(f"could not open {name}: {reason}")
+    return status
+
+
+def _open_page(url: str) -> tuple[int, str] | None:
+    """Give the exit status and the reason if this fails."""
+    try:
+        opened = commands.run(["open", url], timeout=OPEN_TIMEOUT)
+    except OSError as error:
+        return 1, str(error)
+    if opened.returncode == 0:
+        return None
+    reason = _line(opened.stderr)
+    return (
+        commands.exit_status(opened.returncode),
+        reason or commands.status_message("open", opened.returncode),
+    )
+
+
+def _browse(arguments: argparse.Namespace) -> int:
+    runs = updates.read_runs(history.state_directory())
+    chosen = []
+    for run in runs:
+        if shown := run.visible(dependencies=arguments.all):
+            minute = _minute(run.time)
+            chosen.extend((minute, _line(update.name), update) for update in shown)
+    if not chosen:
+        if any(run.updates for run in runs):
+            print("Only dependencies were updated so far. Add --all to see them.")
+        else:
+            print("No updates recorded yet.")
+        return 0
+    if not shutil.which("fzf"):
+        _warn("browse needs fzf. Without it, use list and fetch.")
+        return 1
+
+    width = max(len(name) for _, name, _ in chosen)
+    # The latest is next to the prompt, as it is after list.
+    return picker.browse(
+        [
+            f"{update.number}\t{minute}  {name:<{width}}  {_change(update)}"
+            for minute, name, update in reversed(chosen)
+        ],
+        updates.position(runs),
+    )
+
+
+def _url(source: sources.Source, result: Result | None) -> str | None:
+    """Give the release of the new version, or else the page that is known."""
+    if result and result.releases and sources.is_link(result.releases[0].url):
+        return result.releases[0].url
+    return source.url
+
+
 def _heading(update: updates.Update, source: sources.Source, result: Result) -> str:
-    title = f"━━ {update.number}  {update.name}  {_change(update)}"
+    title = f"━━ {update.number}  {_line(update.name)}  {_change(update)}"
     if result.releases:
         notes = ["partial"] if result.status == "partial" else []
         if result.stale:
@@ -206,17 +319,18 @@ def _heading(update: updates.Update, source: sources.Source, result: Result) -> 
         outcome = f"failed: {result.reason}"
     else:
         outcome = result.status + (f" ({result.reason})" if result.reason else "")
-    url = result.releases[0].url if result.releases else source.url
-    return f"{title}\n   {_line(outcome)}" + (f"  {_line(url)}" if url else "")
+    url = _url(source, result)
+    return f"{title}\n   {_line(outcome)}" + (f"  {url}" if url else "")
 
 
 def _notes(release: Release) -> str:
-    text = release.text.strip() or "(no text)"
+    text = display.clean(release.text).strip() or "(no text)"
     return f"── {_line(release.tag)}  {release.date}\n{text}"
 
 
 def _line(text: str) -> str:
-    return " ".join(text.split())
+    """Clean what has to stay on one line, and within one field of a row."""
+    return " ".join(display.clean(text).split())
 
 
 def _count(count: int, noun: str) -> str:
@@ -231,10 +345,10 @@ def _change(update: updates.Update) -> str:
     """Give both versions, with the builds when only those tell them apart."""
 
     def text(item: Item) -> str:
-        build = item["build"] if same else None
-        return f"{item['version']} ({build})" if build else item["version"]
+        build = item["build"] if update.build_only else None
+        version = item["version"]
+        return _line(f"{version} ({build})" if build else version)
 
-    same = update.old["version"] == update.new["version"]
     notes = []
     if update.kind == "downgrade":
         notes.append("downgrade")

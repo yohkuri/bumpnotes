@@ -1,14 +1,13 @@
 """Keep the installed versions, and what changed between two readings."""
 
-import fcntl
 import os
-from collections.abc import Generator, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from bumpnotes import checked, paths
+from bumpnotes import checked, locks, paths
 from bumpnotes.installed import Item, Reading
 from bumpnotes.versions import sort_key, without_revision
 
@@ -25,13 +24,9 @@ def state_directory() -> Path:
     return paths.directory("XDG_STATE_HOME", ".local/state")
 
 
-@contextmanager
-def locked(directory: Path) -> Generator[None]:
+def locked(directory: Path) -> AbstractContextManager[None]:
     """Hold off other runs, from reading the last record to writing the next."""
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    return locks.locked(directory / "lock")
 
 
 def load_last(directory: Path) -> Record | None:

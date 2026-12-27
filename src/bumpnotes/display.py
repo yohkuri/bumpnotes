@@ -1,10 +1,33 @@
 """Show text that other people wrote."""
 
+import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
+from collections.abc import Mapping
+from contextlib import suppress
+from pathlib import Path
+
+from bumpnotes import commands, paths
+
+# Only the picker needs these.
+lazy from bumpnotes import picker, settings
+
+_BAT = ["bat", "--language=markdown", "--style=plain"]
+# Ctrl-C ends it (-K), as it does elsewhere. A short text stays open too, and no line
+# is cut off, even if a lesskey file, which comes before LESS, says something else.
+_LESS = ["/usr/bin/less", "-R", "-K", "-+F", "-+E", "-+S"]
+# Reads the options from left to right, and keeps those for the mouse. In capitals,
+# the wheel goes the other way. Names can be cut short.
+_LESS_OPTION = re.compile(
+    r"(--(?:mou(?:se?)?|MOU(?:SE?)?)(?![\w-])"
+    r"|--wheel-l(?:i(?:n(?:es?)?)?)?[ =]*[0-9]+)"
+    # A prompt, a pattern or a name can hold anything, up to a "$".
+    r"|(?:--(?:pr|pat)[a-z]*|[pPkoOtT+])(?:\\.|[^$\\])*"
+    r"|--[\w-]+(?:=[^\s$]*)?|D[^\s$]*|."
+)
 
 _ESCAPE_SEQUENCE = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]"  # colors and cursor movements
@@ -25,17 +48,90 @@ def clean(text: str) -> str:
 
 
 def show(text: str) -> int:
-    """Print Markdown, in a pager and with colors if bat is there.
+    """Print Markdown, with colors if bat is there. Give the exit status.
 
-    Give the exit status.
+    On a terminal, bat opens a pager for a longer text. The picker always needs one
+    for the full text, because it covers what was only printed.
     """
-    text = clean(text)
-    if sys.stdout.isatty() and shutil.which("bat"):
-        command = ["bat", "--language=markdown", "--style=plain"]
-        # Ctrl-C is for the pager now, and not for what waits for it.
-        signal.signal(signal.SIGINT, lambda *_: None)
-        status = subprocess.run(command, input=text, encoding="utf-8").returncode
-        # The way a shell gives the signal that ended a command.
-        return status if status >= 0 else 128 - status
-    print(text)
+    text = clean(text) + "\n"
+    terminal = sys.stdout.isatty()
+    if picker.current_position() is not None:
+        env = _picker_environment()
+        text = _colored(text, env)
+        if terminal:
+            return _page(text, env)
+    elif terminal and shutil.which("bat"):
+        with suppress(OSError):
+            # All lines, whatever the user has set. The rest of that applies.
+            status = commands.interactive([*_BAT, "--line-range=1:"], text)
+            if status in (0, -signal.SIGINT):
+                return commands.exit_status(status)
+        # Something is wrong with bat.
+    print(text, end="")
     return 0
+
+
+def _colored(text: str, env: Mapping[str, str]) -> str:
+    """Give the text with the colors of bat, or as it is if that fails."""
+    command = [*_BAT, "--no-config", "--paging=never", "--color=always"]
+    with suppress(OSError):
+        bat = subprocess.run(
+            command,
+            input=text,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+        )
+        if bat.returncode == 0:
+            return bat.stdout
+    return text
+
+
+def _page(text: str, env: Mapping[str, str]) -> int:
+    """Show the text in less, until the user leaves it or closes the terminal."""
+    with (
+        commands.leave_interrupts(),
+        subprocess.Popen(
+            _LESS, stdin=subprocess.PIPE, env=env, encoding="utf-8"
+        ) as less,
+    ):
+        try:
+            # If the terminal was closed before less has opened it, less would wait for
+            # a key that never comes.
+            commands.attend(less, text, _check_terminal)
+        except OSError:
+            less.kill()
+            raise
+        return commands.exit_status(less.returncode)
+
+
+def _check_terminal() -> None:
+    """Fail once the terminal was closed."""
+    os.write(sys.stdout.fileno(), b"")
+
+
+def _picker_environment() -> dict[str, str]:
+    """Give the environment for bat and less in the picker.
+
+    Of what the user has set, only the theme and the mouse apply. The rest could
+    show something else than the text, or close the pager at once.
+    """
+    config = os.environ.get("BAT_CONFIG_DIR")
+    config = config or paths.base("XDG_CONFIG_HOME", ".config") / "bat"
+    path = os.environ.get("BAT_CONFIG_PATH") or Path(config) / "config"
+    # As for bat itself, this takes the place of the file.
+    options = os.environ.get("BAT_OPTS")
+    if options is None:
+        options = settings.read(path)
+    env = {}
+    for option in settings.only(["--theme", "--theme-dark", "--theme-light"], options):
+        name, _, value = option.removeprefix("--").partition("=")
+        env[f"BAT_{name.upper().replace('-', '_')}"] = value
+    for name, value in os.environ.items():
+        # The themes of the user are in the cache of bat.
+        if not name.startswith("BAT_") or name.startswith(("BAT_THEME", "BAT_CACHE")):
+            env[name] = value
+    mouse = " ".join(filter(None, _LESS_OPTION.findall(os.environ.get("LESS", ""))))
+    env.update(LESS=mouse, LESSOPEN="", LESSCLOSE="")
+    return env
