@@ -8,7 +8,14 @@ from datetime import datetime
 from typing import Any
 
 from bumpnotes import commands
-from bumpnotes.versions import PRERELEASES, is_prerelease, sort_key, without_v
+from bumpnotes.versions import (
+    PRERELEASES,
+    SHORT_PRERELEASES,
+    is_prerelease,
+    sort_key,
+    starts_with_digit,
+    without_v,
+)
 
 PAGE_LIMIT = 10
 TIMEOUT = 30
@@ -26,15 +33,25 @@ query($owner: String!, $name: String!, $after: String) {
 }
 """
 
-_WORDS = "|".join(PRERELEASES)
-# The end of a prefix that already has a part of the version: v11.2.3 is not a
-# tag for 1.2.3, and v2-rc1 not one for 1.
+_WORDS = "|".join((*PRERELEASES, *SHORT_PRERELEASES))
+_STAGE = rf"(?:^|[^a-z])v?(?:{'|'.join(PRERELEASES)})"
+# A prefix that already has a part of the version.
 _CUT_VERSION = re.compile(
-    rf"[0-9.]$|(?:^|[^a-z0-9])v?[0-9][0-9.]*[-_+]?(?:{_WORDS})?[-_.]?$", re.IGNORECASE
+    r"[0-9.]$"  # v11.2.3 for 1.2.3
+    rf"|(?:^|[^a-z0-9])v?[0-9][0-9.]*[-_+]?(?:{_WORDS}|build)?[-_.]?$"  # v2-b1.1 for 1.1
+    r"|(?:^|[^a-z0-9])v?[0-9]+\.[0-9]"  # v2.0-x-1.1 for 1.1
+    r"|[^a-z]build$"  # r2-build1.1 for 1.1, but not build-817 for 817
+    rf"|{_STAGE}$",  # Beta1.1 for 1.1, but not nightly-2026 for 2026
+    re.IGNORECASE,
 )
-# A product whose name starts with a digit, such as 2fa-v1.0. 3.8a is a version.
+# A short number can also be the end of alpha-2 or beta-build-2.
+_SHORT_VERSION = re.compile(r"[0-9]{1,3}")
+_CUT_SHORT = re.compile(rf"{_STAGE}(?:[-_.]?build)?[-_.]?$", re.IGNORECASE)
+# A product whose name starts with a digit, such as 2fa-v1.0. 3.8a is a version, and
+# so is 1rc1-2.
 _PRODUCT = re.compile(
-    rf"[0-9]+(?!(?:{_WORDS})\b)[a-z][a-z-]*[-_/@]v?[0-9]", re.IGNORECASE
+    rf"[0-9]+(?!(?:{_WORDS})(?![a-z]|[-_/@]v))[a-z][a-z0-9_.-]*[-_/@]v?[0-9]",
+    re.IGNORECASE,
 )
 
 type Node = dict[str, Any]
@@ -168,25 +185,38 @@ def _is_other_product(nodes: list[Node], old: str, new: str) -> bool:
 
 def _find_prefix(nodes: list[Node], new: str) -> str | None:
     """Give the prefix of the only product that has the new version."""
+    new = without_v(new)
     prefixes = _prefixes(nodes, new)
     if len(prefixes) > 1:
         # One repository can hold several products.
         raise AmbiguousError
-    return prefixes.pop() if prefixes else None
+    # The tag of the new version can look like that of another product.
+    if not prefixes or _PRODUCT.match(new):
+        return None
+    prefix = prefixes.pop()
+    # A short number after another one can be a part of anything. It only shows that
+    # there may be another product.
+    if _SHORT_VERSION.fullmatch(new) and re.search("[0-9]", prefix):
+        return None
+    return prefix
 
 
 def _prefixes(nodes: list[Node], version: str) -> set[str]:
     """Give what comes before the version in the tags, such as "rust-v"."""
     version = without_v(version)
+    is_short = _SHORT_VERSION.fullmatch(version)
+    is_number = starts_with_digit(version)
     prefixes = set()
     for node in nodes:
         tag = node["tagName"]
         if not tag.endswith(version):
             continue
         prefix = tag.removesuffix(version)
-        if not _CUT_VERSION.search(prefix):
-            # Projects start or stop using the "v" along the way.
-            prefixes.add(prefix.removesuffix("v"))
+        if _CUT_VERSION.search(prefix) or (is_short and _CUT_SHORT.search(prefix)):
+            continue
+        # Projects start or stop using the "v" along the way. Before a letter, it is
+        # not the one that stands for "version".
+        prefixes.add(prefix.removesuffix("v") if is_number else prefix)
     return prefixes
 
 
@@ -194,23 +224,29 @@ def _version(tag: str, prefix: str) -> str:
     """Give the version in a tag, or nothing if the tag has another prefix."""
     if not tag.startswith(prefix):
         return ""
-    version = without_v(tag.removeprefix(prefix))
+    rest = tag.removeprefix(prefix)
+    version = without_v(rest)
+    if version == rest and starts_with_digit(prefix[-1:]):
+        # Only the "v" separates the two: tool12.0 is not 2.0 of tool1.
+        return ""
     return "" if _PRODUCT.match(version) else version
 
 
 def _page(repository: str, cursor: str | None) -> dict[str, Any]:
     owner, _, name = repository.partition("/")
-    command = ["gh", "api", "graphql", "-f", f"query={_QUERY}"]
+    command = ["gh", "api", "--hostname=github.com", "graphql", "-f", f"query={_QUERY}"]
     command += ["-f", f"owner={owner}", "-f", f"name={name}"]
     if cursor:
         command += ["-f", f"after={cursor}"]
     try:
         result = commands.run(command, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as error:
-        raise FetchError(f"no answer from gh in {TIMEOUT} seconds") from error
+        raise FetchError(commands.timeout_message("gh", TIMEOUT)) from error
     except OSError as error:
         raise FetchError(f"could not run gh: {error}") from error
     if result.returncode != 0:
-        detail = result.stderr.strip() or f"gh had exit status {result.returncode}"
+        detail = result.stderr.strip() or commands.status_message(
+            "gh", result.returncode
+        )
         raise FetchError(detail)
     return json.loads(result.stdout)["data"]["repository"]["releases"]

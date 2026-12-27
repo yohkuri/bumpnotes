@@ -1,65 +1,108 @@
 """Keep fetched release notes for a while."""
 
-from contextlib import suppress
+import os
+from contextlib import ExitStack, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
-from bumpnotes import checked, paths, releases
+from bumpnotes import checked, locks, paths, releases
 from bumpnotes.releases import Release, Result
+from bumpnotes.sources import Key
 
 # To be raised as well when other releases would be chosen than before.
-FORMAT = 2
+FORMAT = 3
 # Release notes are still edited after they are published.
 LIFETIME = timedelta(days=1)
+# The release can still come, but looking for it can take several seconds.
+NOT_FOUND_LIFETIME = timedelta(minutes=10)
 
 
-def fetch(repository: str, old: str, new: str) -> Result:
+def fetch(key: Key) -> Result:
     """Give the releases from the cache, or from GitHub if that is too old."""
+    path = _path(key)
+    with ExitStack() as stack:
+        # The preview and the full text can want the same at once. The second one
+        # then takes what the first one has fetched.
+        try:
+            stack.enter_context(locks.locked(path.with_suffix(".lock")))
+            writable = True
+        except OSError:
+            # Without the cache, it only takes longer the next time.
+            writable = False
+        now = datetime.now(UTC)
+        time, before = _load(path, key) or (now, None)
+        if before:
+            lifetime = LIFETIME if before.releases else NOT_FOUND_LIFETIME
+            if timedelta(0) <= now - time < lifetime:
+                return before
+        result = releases.fetch(*key)
+        if result.status == "failed":
+            if before and before.releases:
+                return replace(before, reason=result.reason, stale=time)
+        elif writable:
+            try:
+                _save(path, key, result)
+            except OSError:
+                _drop(path)
+        return result
+
+
+def peek(key: Key) -> Result | None:
+    """Give what is in the cache, however old, without asking GitHub."""
+    entry = _load(_path(key), key)
+    return entry and entry[1]
+
+
+def _path(key: Key) -> Path:
     # Versions can differ only in case, which the names of files often ignore.
-    name = sha256(repr((repository, old, new)).encode()).hexdigest()
+    name = sha256(repr(key).encode()).hexdigest()
     # Apart from the records, which can be in the same directory.
     directory = paths.directory("XDG_CACHE_HOME", ".cache") / "releases"
-    path = directory / f"{name}.json"
-    now = datetime.now(UTC)
-    time, before = _load(path) or (now, None)
-    if before and timedelta(0) <= now - time < LIFETIME:
-        return before
-    result = releases.fetch(repository, old, new)
-    if before and result.status == "failed":
-        return replace(before, reason=result.reason, stale=time)
-    # Without the cache, it only takes longer the next time.
-    with suppress(OSError):
-        if result.releases:
-            _save(path, now, result)
-        else:
-            path.unlink(missing_ok=True)
-    return result
+    return directory / f"{name}.json"
 
 
-def _load(path: Path) -> tuple[datetime, Result] | None:
+def _load(path: Path, key: Key) -> tuple[datetime, Result] | None:
     try:
         entry = checked.load(path.read_bytes())
     except OSError, checked.DamagedError:
         # It can be fetched again.
         return None
-    if entry["format"] != FORMAT:
+    # The file can have been given the name of another one.
+    if entry["format"] != FORMAT or entry["key"] != list(key):
         return None
     chosen = [Release(**release) for release in entry["releases"]]
-    return datetime.fromisoformat(entry["time"]), Result(entry["status"], chosen)
+    result = Result(entry["status"], chosen, entry["reason"])
+    return datetime.fromisoformat(entry["time"]), result
 
 
-def _save(path: Path, time: datetime, result: Result) -> None:
+def _save(path: Path, key: Key, result: Result) -> None:
     entry = {
         "format": FORMAT,
-        "time": time.isoformat(),
+        "key": key,
+        # Fetching can have taken a while.
+        "time": datetime.now(UTC).isoformat(),
         "status": result.status,
+        "reason": result.reason,
         "releases": [vars(release) for release in result.releases],
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Two runs can fetch the same thing at once, so the name has to differ.
-    with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+    # Only one run holds the lock, so a leftover can be deleted.
+    temporary = path.with_suffix(".tmp")
+    temporary.unlink(missing_ok=True)
+    # The repository can be a private one.
+    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with open(descriptor, "wb") as file:
+        # Whatever the umask says.
+        os.fchmod(descriptor, 0o600)
         file.write(checked.dump(entry))
-    Path(file.name).replace(path)
+    temporary.replace(path)
+
+
+def _drop(path: Path) -> None:
+    """Delete what is out of date, or empty it. It would be used again."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        with suppress(OSError):
+            path.write_bytes(b"")

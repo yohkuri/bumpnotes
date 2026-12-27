@@ -1,53 +1,17 @@
 """Run bumpnotes fetch on a made-up history, against a made-up gh command."""
 
-import json
 import os
-import pty
 import signal
-import sys
+import time
 import unittest
-from datetime import datetime, timedelta
-from itertools import pairwise
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from unittest import mock
 
-from support import HistoryTest
+from support import ReleasesTest, release
 
-from bumpnotes import checked, display, releases, sources
-from bumpnotes.updates import Update
-
-GH = """#!{python}
-import json, os, signal, sys, time
-from pathlib import Path
-
-temp = Path({temp!r})
-fields = dict(word.split("=", 1) for word in sys.argv if "=" in word)
-repository = fields["owner"] + "/" + fields["name"]
-number = int(fields.get("after", 0))
-with (temp / "calls").open("a") as calls:
-    calls.write(f"{{repository}} {{number}}\\n")
-pages = json.loads((temp / "pages.json").read_text())[repository]
-if pages[number] == "interrupt":
-    os.kill(os.getppid(), signal.SIGINT)
-    time.sleep(0.5)
-    pages[number] = []
-if isinstance(pages[number], str):
-    sys.exit(pages[number])
-page = {{
-    "pageInfo": {{"hasNextPage": number + 1 < len(pages), "endCursor": str(number + 1)}},
-    "nodes": pages[number],
-}}
-print(json.dumps({{"data": {{"repository": {{"releases": page}}}}}}))
-"""
-
-
-def release(tag, text="", *, draft=False, prerelease=False):
-    return {
-        "tagName": tag,
-        "isDraft": draft,
-        "isPrerelease": prerelease,
-        "publishedAt": None if draft else "2026-01-02T23:00:00Z",
-        "url": f"https://github.example/{tag}",
-        "description": text,
-    }
+from bumpnotes import cache, checked, display, releases, sources, updates
+from bumpnotes.updates import Run, Update
 
 
 class SelectTest(unittest.TestCase):
@@ -65,6 +29,16 @@ class SelectTest(unittest.TestCase):
     def test_takes_versions_that_start_with_letters(self):
         tags = ["r3", "tip", "2.5", "r2", "r1"]
         self.assert_selected("r3 r2", tags, "r1", "r3")
+
+        # The "v" belongs to another name, and is not the one before a version.
+        self.assert_selected("vr3", ["vr3", "r2", "r1"], "r1", "r3")
+        self.assert_selected("vr3", ["vr3", "r3"], "vr2", "vr3")
+
+    def test_leaves_out_products_that_start_with_a_digit(self):
+        tags = ["v3", "2fa2-v4", "2fa-v2.5", "2a-v2.5", "2fa_x-v2.5", "v2", "v1"]
+        self.assert_selected("v3 v2", tags, "1", "3")
+        # Not even when the new version itself looks like one.
+        self.assert_selected("", ["3ga-2", "3ga-1", "2"], "1", "3ga-2")
 
     def test_sorts_by_version(self):
         tags = ["v1.3", "v1.1.1", "v1.2", "v1.1"]
@@ -88,11 +62,90 @@ class SelectTest(unittest.TestCase):
             self.assert_selected(
                 "", ["tool-v1.2", "lib-v1.2", "lib-v1.1"], "1.1", "1.2"
             )
+        # Also when one of them could not be chosen.
+        for tag in (
+            "2fa-v2",
+            "2fa-2",
+            "k3b-2",
+            "k3b2",
+            "build-2",
+            "lib2-dev-v2",
+            "lib2-dev-kit-v2",
+            "lib2-build-v2",
+            "lib2+tools-v2",
+            # These could be parts of another version, but nothing tells them apart.
+            "r3a2",
+            "r3-rc1-2",
+        ):
+            with (
+                self.subTest(tag=tag),
+                self.assertRaises(releases.AmbiguousError),
+            ):
+                self.assert_selected("", [tag, "lib-v2"], "1", "2")
 
     def test_gives_nothing_without_the_new_version(self):
         self.assert_selected("", ["v1.3", "v1.1", "v1.0"], "1.0", "1.2")
         # Part of another version.
         self.assert_selected("", ["v11.2.3", "v0.1.2.3", "lib21.2.3"], "1.2.2", "1.2.3")
+        for tag in (
+            "v2.0a2",
+            "r3-rc2",
+            "r3-rc-2",
+            "r3-b2",
+            "alpha2",
+            "v2.0-build2",
+            "v3-rc1+x2",
+            "r3a2",
+            "alpha-2",
+            "tool.2",
+            "tool1v2",
+            "vBeta2",
+            "tool-vRC2",
+            "nightly-build-2",
+        ):
+            with self.subTest(tag=tag):
+                self.assert_selected("", [tag, "v1"], "1", "2")
+        for tag in (
+            "Beta1.2",
+            "r3-rc1.2",
+            "r3-build1.2",
+            "r3build1.2",
+            "v1-rc+build1.2",
+            "v2+foo-build1.2",
+            "v3.0-build1.2",
+            "v3.0+build1.2",
+            "v3.0-x-1.2",
+        ):
+            with self.subTest(tag=tag):
+                self.assert_selected("", [tag, "v1.0"], "1.0", "1.2")
+                self.assert_selected("v1.2", [tag, "v1.2", "v1.0"], "1.0", "1.2")
+        self.assert_selected("", ["v1.0+build2025"], "2024", "2025")
+        # But a part of a name.
+        for tag in ("k3b-2.0", "c++-2.0", "lib2-dev-2.0", "2fa-v2.0", "tool1v2.0"):
+            with self.subTest(tag=tag):
+                self.assert_selected(tag, [tag, "tool12.0"], "1.0", "2.0")
+        self.assert_selected("tool-v2", ["tool-v2", "v1.0-rc1-2"], "1", "2")
+        self.assert_selected("nightly-2026", ["nightly-2026"], "2025", "2026")
+        self.assert_selected("arc2", ["arc2", "arc1"], "1", "2")
+        for tag in ("build-817", "build817"):
+            self.assert_selected(tag, [tag], "797", "817")
+        self.assert_selected("BUILD-2", ["BUILD-2", "BUILD-1"], "1", "2")
+        # Parts of another version do not tell of another product.
+        for tag in (
+            "r3-rc-2",
+            "r3-build2",
+            "v3b2",
+            "v3-2",
+            "v3-build-2",
+            "v3rc+build2",
+            "beta-build-2",
+        ):
+            with self.subTest(tag=tag):
+                self.assert_selected("v2", ["v2", tag, "v1"], "1", "2")
+        # These digits are not those of a version.
+        tags = ["tool\uff11v1.5", "tool\uff112.0"]
+        self.assert_selected("tool\uff112.0 tool\uff11v1.5", tags, "1.0", "2.0")
+        self.assert_selected("v3", ["v3", "v2.0b3", "v1"], "1", "3")
         # Another spelling, which may be another release.
         self.assert_selected("", ["v1.2+3", "v1.2.2"], "1.2.2", "1.2.3")
         tags = ["v1.2+3", "v1.2.3", "v1.2.2"]
@@ -101,6 +154,7 @@ class SelectTest(unittest.TestCase):
     def test_leaves_out_prereleases_unless_the_new_version_is_one(self):
         flagged = release("v1.2.1", prerelease=True)
         # Not every project sets the flag.
+        self.assert_selected("v2", ["v2", "v1.5-a.1", "v1.5b1", "v1"], "1", "2")
         tags = ["v1.3", "v1.3-rc.1", "v1.3-beta1", flagged, "v1.2"]
         self.assert_selected("v1.3", tags, "1.2", "1.3")
         self.assert_selected("v1.3-rc.1 v1.3-beta1 v1.2.1", tags, "1.2", "1.3-rc.1")
@@ -133,6 +187,22 @@ class SourcesTest(unittest.TestCase):
         )
         self.assertIsNone(find("cask:tool", {"homepage": "http://tool.example"}))
         self.assertIsNone(find("mise:tool@1", {}))
+        self.assertIsNone(find("cask:tool", {"homepage": "https://tool.example/\0"}))
+        # But anything else that is valid.
+        for url in ("https://[::1]:8443/notes", "HTTPS://tool.example:65535"):
+            self.assertEqual(find("cask:tool", {"homepage": url}), url)
+            linked = update("cask:other", "1", "2", {})
+            self.assertEqual(sources.find({"cask:other": url}, linked).url, url)
+        # A version is not a part of the address.
+        own = {"cask:tool": "https://{version}.tool.example"}
+        source = sources.find(own, update("cask:tool", "1", "other.example/2", {}))
+        self.assertIsNone(source.url)
+
+    def test_links_to_a_version_that_cannot_be_encoded(self):
+        source = sources.find({}, update("mise:python@3", "1", "2\ud800", {}))
+        self.assertEqual(
+            source.url, "https://docs.python.org/release/2%3F/whatsnew/changelog.html"
+        )
 
     def test_removes_only_the_series_from_a_name(self):
         own = {
@@ -149,6 +219,25 @@ class SourcesTest(unittest.TestCase):
                 source = sources.find(own, update(name, "1_1", "2_1", {}))
                 assert source.key
                 self.assertEqual(source.key[0], repository)
+
+
+class PositionTest(unittest.TestCase):
+    def test_allows_only_new_records_at_the_end(self):
+        runs = [
+            Run(datetime(2026, 1, day, tzinfo=UTC), [], revisions=0)
+            for day in range(1, 5)
+        ]
+        position = updates.position(runs[:3])
+        updates.check_position(runs[:3], position)
+        updates.check_position(runs, position)
+        for changed in ([], runs[1:3], runs[1:], runs[:2], [*runs[1:3], runs[2]]):
+            with (
+                self.subTest(changed=changed),
+                self.assertRaises(updates.ChangedHistoryError),
+            ):
+                updates.check_position(changed, position)
+        with self.assertRaises(updates.ChangedHistoryError):
+            updates.check_position(runs, "yes")
 
 
 class CleanTest(unittest.TestCase):
@@ -168,82 +257,13 @@ class CleanTest(unittest.TestCase):
                 self.assertEqual(display.clean(text), expected)
 
 
-class FetchTest(HistoryTest):
-    def setUp(self):
-        super().setUp()
-        self.command("gh", GH.format(python=sys.executable, temp=str(self.temp)))
-        self.env["XDG_CACHE_HOME"] = str(self.temp / "cache")
-        self.env["XDG_CONFIG_HOME"] = str(self.temp / "config")
-        self.items = {}
-        self.pages = {}
-
-    def install(self, name, version, **item):
-        """Have this installed in the next record."""
-        before = self.items.get(name, {"repository": "example/tool", "build": None})
-        self.items[name] = before | item | {"version": version}
-
-    def record(self):
-        self.save(self.items)
-
-    def update(self, name, old, new, **item):
-        self.install(name, old, **item)
-        self.record()
-        self.install(name, new)
-        self.record()
-
-    def publish(self, *pages, repository="example/tool"):
-        self.pages[repository] = pages
-        (self.temp / "pages.json").write_text(json.dumps(self.pages))
-
-    def calls(self):
-        """Give the pages that were asked for since the last time."""
-        path = self.temp / "calls"
-        calls = path.read_text().splitlines() if path.exists() else []
-        path.unlink(missing_ok=True)
-        return calls
-
-    def fetch(self, *numbers, **options):
-        return self.bumpnotes("fetch", *numbers, **options)
-
-    def fetch_on_terminal(self, status=0):
-        terminal, output = pty.openpty()
-        self.addCleanup(os.close, terminal)
-        try:
-            self.fetch(1, status=status, stdout=output)
-        finally:
-            os.close(output)
-
-    def outcomes(self, *numbers, status=0):
-        """Give what is said about each update."""
-        lines = self.fetch(*numbers, status=status).stdout.splitlines()
-        return [
-            outcome.strip()
-            for heading, outcome in pairwise(lines)
-            if heading.startswith("━━ ")
-        ]
-
-    def outcome(self, status=0):
-        """Give what is said about the first update."""
-        (outcome,) = self.outcomes(1, status=status)
-        return outcome
-
-    def cache_entry(self):
-        """Give the only file in the cache, and what it holds."""
-        (path,) = (self.temp / "cache" / "bumpnotes" / "releases").iterdir()
-        return path, checked.load(path.read_bytes())
-
-    def age_cache(self, **age):
-        path, entry = self.cache_entry()
-        time = datetime.fromisoformat(entry["time"]) - timedelta(**age)
-        path.write_bytes(checked.dump(entry | {"time": time.isoformat()}))
-        return time
-
+class FetchTest(ReleasesTest):
     def test_shows_the_notes_newest_first(self):
         self.update("formula:tool", "1.0_2", "1.2_1")
         self.publish(
             [
                 release("v1.2", "New\r\n\r\n- \x1b[31mred\x1b[0m\r\n"),
-                release("v1.1", " \r\n"),
+                release("v1.1", " \x1b[31m\r\n"),
                 release("v1.0", "Old"),
             ]
         )
@@ -262,6 +282,14 @@ class FetchTest(HistoryTest):
                 "(no text)",
             ],
         )
+
+    def test_keeps_each_heading_on_its_lines(self):
+        self.update("cask:an\napp", "1", "2\n━━ 9  x", repository=None)
+        lines = self.fetch(1).stdout.splitlines()
+        self.assertEqual(
+            lines, ["━━ 1  cask:an app  1 → 2 ━━ 9 x", "   not found (no source)"]
+        )
+        self.assertIn("1 → 2 ━━ 9 x\n", self.bumpnotes("list").stdout)
 
     def test_takes_the_latest_run_with_updates_by_default(self):
         self.install("formula:lib", "1", dependency=True)
@@ -344,8 +372,7 @@ class FetchTest(HistoryTest):
         """Give what is said about a new update between these versions."""
         name = f"formula:tool{len(self.items)}"
         self.update(name, old, new, repository="example/tool")
-        for path in (self.temp / "cache").rglob("*.json"):
-            path.unlink()
+        self.clear_cache()
         return self.outcomes(len(self.items))[0]
 
     def test_stops_at_the_limit(self):
@@ -376,6 +403,7 @@ class FetchTest(HistoryTest):
             [release("v1.3", draft=True), release("v1.2"), release("v1.1")],
         )
         self.assertTrue(self.outcome().startswith("not found  "))
+        self.age_cache(minutes=11)
         self.publish(
             [release("v1.3"), release("v1.2", draft=True), release("v1.1")],
         )
@@ -384,6 +412,7 @@ class FetchTest(HistoryTest):
     def test_says_what_was_not_found(self):
         self.update("formula:tool", "1.0", "1.2")
         for expected, tags in (
+            # The last one is the one that is kept.
             ("not found", []),
             ("not found", ["v1.3", "v1.1", "v1.0"]),
             ("not found (ambiguous tags)", ["a-1.2", "b-1.2", "a-1.0"]),
@@ -393,13 +422,26 @@ class FetchTest(HistoryTest):
                 output = self.fetch(1).stdout
                 self.assertIn(f"   {expected}  https://github.com/", output)
                 self.assertNotIn("Other", output)
-        # Nothing of it is kept, because the release may come later.
+                self.age_cache(minutes=11)
+
+    def test_looks_again_soon_for_what_was_not_found(self):
+        self.update("formula:tool", "1.0", "1.2")
+        self.publish([release("a-1.2"), release("b-1.2")])
+        self.fetch(1)
         self.publish([release("v1.2"), release("v1.0")])
+        self.age_cache(minutes=9)
+        self.calls()
+        self.assertTrue(self.outcome().startswith("not found (ambiguous tags)  "))
+        self.assertEqual(self.calls(), [])
+        self.age_cache(minutes=2)
         self.assertTrue(self.outcome().startswith("1 release  "))
 
     def test_only_links_to_some(self):
         page = "https://github.com/example/tool/releases"
-        self.update("cask:app", "1.0", "1.1", self_updating=True)
+        self.install("cask:app", "1.0", build="7", self_updating=True)
+        self.record()
+        self.install("cask:app", "1.0", build="8")
+        self.record()
         self.update("formula:tool", "1.1", "1.0")
         self.update("mise:python@3", "3.1", "3.2", repository=None)
         self.update("mise:tool@1", "1.1", "1.2", repository=None)
@@ -414,6 +456,11 @@ class FetchTest(HistoryTest):
         )
         self.assertEqual(self.calls(), [])
 
+    def test_fetches_for_what_updates_itself(self):
+        self.update("cask:app", "1.0", "1.1", self_updating=True)
+        self.publish([release("1.1"), release("1.0")])
+        self.assertTrue(self.outcome().startswith("1 release  "))
+
     def test_uses_the_own_sources(self):
         self.update("mise:npm:@example/tool@latest", "1", "2", repository=None)
         self.publish([release("2"), release("1")], repository="example/other")
@@ -421,9 +468,14 @@ class FetchTest(HistoryTest):
         path.parent.mkdir(parents=True)
         path.write_text('"mise:npm:@example/tool" = "example/other"\n')
         self.assertTrue(self.outcome().startswith("1 release  "))
+        path.write_text('"mise:npm:@example/tool" = "https://v{version}.tool.example"')
+        self.assertEqual(self.outcome(), "link only  https://v2.tool.example")
         for text in (
+            '"mise:tool" = "https://{name}.example"',
             '"mise:tool" = "http://tool.example"',
             '"mise:tool" = "tool"',
+            '"mise:tool" = "https://tool.example/\\u0000"',
+            '"mise:tool" = "https://?"',
             '"mise:tool" = 1',
             "mise:tool = ",
         ):
@@ -449,6 +501,8 @@ class FetchTest(HistoryTest):
 
     def test_fails_without_gh(self):
         self.update("formula:tool", "1", "2")
+        self.shell_command("gh", "kill $$")
+        self.assertIn("gh had exit status 143", self.outcome(status=1))
         (self.bin / "gh").unlink()
         self.assertTrue(self.outcome(status=1).startswith("failed: could not run gh"))
 
@@ -490,15 +544,116 @@ class FetchTest(HistoryTest):
         self.age_cache(days=2)
         self.publish([release("1")])
         self.assertTrue(self.outcome().startswith("not found  "))
+        # Without the network, it is not known whether that still holds.
+        self.age_cache(minutes=11)
         self.publish("gh: no network")
         self.assertTrue(self.outcome(status=1).startswith("failed: gh: no network"))
+
+    def test_keeps_nothing_without_the_lock(self):
+        key = ("example/tool", "1", "2")
+        result = releases.Result("not found")
+        with (
+            mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}),
+            mock.patch.object(releases, "fetch", return_value=result),
+            mock.patch.object(cache.locks, "locked", side_effect=OSError),
+        ):
+            # Another run could be writing the same file.
+            self.cache_directory().mkdir(parents=True)
+            self.assertEqual(cache.fetch(key), result)
+            self.assertIsNone(cache.peek(key))
+
+    def test_fetches_the_same_only_once_at_a_time(self):
+        self.update("formula:tool", "1", "2")
+        good = [release("2", "Notes"), release("1")]
+        # A failure does not hold for the other one.
+        for first, status in ((good, 0), ("gh: offline", 1)):
+            with self.subTest(first=first), ThreadPoolExecutor() as pool:
+                self.publish(first)
+                with self.hold():
+                    runs = [pool.submit(self.fetch, 1, status=status)]
+                    self.wait((self.temp / "calls").exists)
+                    self.publish(good)
+                    runs.append(pool.submit(self.fetch, 1))
+                    # Enough for the second one to ask as well, if it did not wait.
+                    time.sleep(0.5)
+                    self.assertEqual(len(self.calls()), 1)
+                outputs = [run.result(timeout=10).stdout for run in runs]
+                self.assertEqual(len(self.calls()), status)
+                self.assertEqual("Notes" in outputs[0], status == 0)
+                self.assertIn("Notes", outputs[1])
+                self.clear_cache()
+
+    def fetch_into_cache(self):
+        """Fetch the notes, and give the file that they are in."""
+        self.publish_notes()
+        self.fetch(1)
+        return self.cache_entry()[0]
+
+    def test_drops_old_notes_when_the_cache_cannot_be_written(self):
+        path = self.fetch_into_cache()
+        self.age_cache(days=2)
+        # Nothing can be written there.
+        blocked = path.with_suffix(".tmp")
+        blocked.mkdir()
+        mode = blocked.stat().st_mode
+        path.chmod(0o400)
+        self.publish([release("1")])
+        self.assertTrue(self.outcome().startswith("not found  "))
+        self.assertFalse(path.exists())
+        self.assertEqual(blocked.stat().st_mode, mode)
+        self.publish("gh: offline")
+        self.assertTrue(self.outcome(status=1).startswith("failed: gh: offline  "))
+
+    def test_empties_old_notes_that_it_cannot_delete(self):
+        path = self.fetch_into_cache()
+        self.age_cache(days=2)
+        path.parent.chmod(0o500)
+        self.addCleanup(path.parent.chmod, 0o700)
+        self.publish([release("1")])
+        self.fetch(1)
+        self.assertEqual(path.read_bytes(), b"")
+
+    def test_keeps_the_notes_private(self):
+        path = self.fetch_into_cache()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        # Also when something is left of a run that was ended.
+        self.age_cache(days=2)
+        leftover = path.with_suffix(".tmp")
+        leftover.touch()
+        leftover.chmod(0o644)
+        self.fetch(1)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.age_cache(days=2)
+        self.publish([release("2", "Changed"), release("1")])
+        self.fetch(1, umask=0o477)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertIn("Changed", path.read_text())
+
+    def test_counts_the_age_from_the_end_of_the_fetch(self):
+        ended = datetime.max.replace(tzinfo=UTC)
+
+        def fetch(*_):
+            nonlocal ended
+            ended = datetime.now(UTC)
+            return releases.Result("not found")
+
+        with (
+            mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}),
+            mock.patch.object(releases, "fetch", fetch),
+        ):
+            cache.fetch(("example/tool", "1", "2"))
+        _, entry = self.cache_entry()
+        self.assertGreaterEqual(datetime.fromisoformat(entry["time"]), ended)
 
     def test_keeps_versions_apart_that_differ_only_in_case(self):
         self.update("formula:tool", "1", "2-RC1")
         self.update("formula:tool", "1", "2-rc1")
         self.publish([release("2-rc1"), release("2-RC1"), release("1")])
-        self.assertIn("── 2-RC1 ", self.fetch(1).stdout)
-        self.assertIn("── 2-rc1 ", self.fetch(3).stdout)
+        # The second time, both have to be in the cache.
+        for _ in range(2):
+            self.assertIn("── 2-RC1 ", self.fetch(1).stdout)
+            self.assertIn("── 2-rc1 ", self.fetch(3).stdout)
+            self.publish("gh: offline")
 
     def test_can_share_a_directory_with_the_records(self):
         self.env["XDG_CACHE_HOME"] = self.env["XDG_STATE_HOME"]
@@ -513,7 +668,9 @@ class FetchTest(HistoryTest):
         self.fetch(1)
         path, entry = self.cache_entry()
         written = path.read_text()
+        other = {"key": ["example/tool", "2", "3"]}
         for text in (
+            checked.dump(entry | other).decode(),
             "",
             written[:-1],
             written.replace("fetched", "partial"),
@@ -526,8 +683,7 @@ class FetchTest(HistoryTest):
                 self.assertEqual(len(self.calls()), 1)
 
     def test_shows_the_notes_when_they_cannot_be_kept(self):
-        self.update("formula:tool", "1", "2")
-        self.publish([release("2", "Notes"), release("1")])
+        self.publish_notes()
         (self.temp / "cache").write_text("")
         self.assertIn("Notes", self.fetch(1).stdout)
 
@@ -557,22 +713,23 @@ class FetchTest(HistoryTest):
     def test_leaves_the_paging_to_bat(self):
         self.update("formula:tool", "1", "2")
         self.publish([release("2", "a\x1b[31mb"), release("1")])
-        shown = self.temp / "shown"
-        self.command(
-            "bat",
-            f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
-            f"text = sys.stdin.buffer.read()\n"
-            f"Path({str(shown)!r}).write_bytes(' '.join(sys.argv[1:]).encode() + text)\n",
-        )
+        shown = self.fake_bat()
         self.fetch_on_terminal()
-        text = shown.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("--language=markdown --style=plain━━ 1 "), text)
-        self.assertIn("\nab", text)
+        options, _, text = shown.read_text(encoding="utf-8").partition("\n")
+        self.assertEqual(options, "--language=markdown --style=plain --line-range=1:")
+        self.assertTrue(text.startswith("━━ 1 "), text)
+        self.assertTrue(text.endswith("\nab\n"), text)
         # Ctrl-C reaches both, and is for the pager.
-        self.command("bat", "#!/bin/sh\nkill -INT $PPID; exit 3\n")
-        self.fetch_on_terminal(status=3)
-        self.command("bat", "#!/bin/sh\nkill -INT $$\n")
-        self.fetch_on_terminal(status=130)
+        self.shell_command("bat", "kill -INT $PPID; /bin/sleep 0.1")
+        self.fetch_on_terminal()
+        self.shell_command("bat", "kill -INT $$")
+        self.assertNotIn("ab", self.fetch_on_terminal(status=130))
+        self.shell_command("bat", "kill $$")
+        self.assertIn("ab", self.fetch_on_terminal())
+        # Without it, no other pager takes its place.
+        (self.bin / "bat").rename(self.bin / "less")
+        self.fetch_on_terminal()
+        (self.bin / "less").rename(self.bin / "bat")
         # Not into a pipe.
         shown.unlink()
         self.assertIn("\nab\n", self.fetch(1).stdout)
