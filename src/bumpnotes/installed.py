@@ -11,9 +11,6 @@ from pathlib import Path
 from typing import Any
 from xml.parsers.expat import ExpatError
 
-# Every command imports this module, but only record reads the versions.
-lazy from concurrent.futures import ThreadPoolExecutor
-
 from bumpnotes import commands
 
 APPLICATIONS = Path("/Applications")
@@ -45,7 +42,7 @@ class Reading:
 
 def read_installed() -> Reading:
     reading = Reading()
-    with ThreadPoolExecutor() as pool:
+    with commands.pool() as pool:
         brew = pool.submit(_read, ("formula", "cask"), _read_brew)
         mise = pool.submit(_read, ("mise",), _read_mise)
     for part in (brew.result(), mise.result()):
@@ -67,7 +64,7 @@ def _read(kinds: tuple[str, ...], read: Callable[[Reading], None]) -> Reading:
             for name, item in reading.items.items()
             if item["version"] != "latest"
         }
-        _check_versions(reading)
+        check_versions(reading.items)
         return reading
     except ReadError as error:
         warning = str(error)
@@ -76,9 +73,9 @@ def _read(kinds: tuple[str, ...], read: Callable[[Reading], None]) -> Reading:
     return Reading(failed=set(kinds), warnings=[warning], complete=False)
 
 
-def _check_versions(reading: Reading) -> None:
-    """Keep out of the history what the next run could not compare."""
-    for name, item in reading.items.items():
+def check_versions(items: dict[str, Item]) -> None:
+    """Refuse what cannot be compared with the versions of another run."""
+    for name, item in items.items():
         version, build = item["version"], item.get("build")
         if not (version and isinstance(version, str) and isinstance(build or "", str)):
             raise TypeError(f"{name} has version {version!r} and build {build!r}")
@@ -134,7 +131,7 @@ def _json(*command: str) -> Any:
 
 
 def _read_brew(reading: Reading) -> None:
-    with ThreadPoolExecutor(1) as pool:
+    with commands.pool(1) as pool:
         metadata = pool.submit(_json, "brew", "info", "--installed", "--json=v2")
         listed = _json("brew", "list", "--versions", "--json")
     formulae: dict[str, Any] = {}

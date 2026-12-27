@@ -360,7 +360,18 @@ class RecordTest(CommandTest):
     def test_refuses_a_record_it_does_not_understand(self):
         self.record()
         path = self.files()[0]
-        for text in ("", "[]", "{}", '{"format": 1}', '{"format": 2}'):
+        record = self.last()
+        for text in (
+            "",
+            "[]",
+            "{}",
+            '{"format": 1}',
+            '{"format": 2}',
+            '{"format": 1, "items": {}}',
+            json.dumps(record | {"time": "2026-01-02T03:04:05"}),
+            json.dumps(record | {"items": {"formula:tool": {}}}),
+            json.dumps(record | {"items": {"formula:tool": {"version": 1}}}),
+        ):
             with self.subTest(text=text):
                 path.write_text(text)
                 self.record(status=1, warning=str(path))
@@ -389,6 +400,16 @@ class RecordTest(CommandTest):
         self.brew([formula("tool", "1.1")])
         self.record()
         self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
+
+    def test_starts_nothing_after_an_interruption(self):
+        self.command(
+            "mise",
+            'if [ "$1" = --version ]; then kill -INT $PPID; sleep 0.5; echo 1.0\n'
+            f"else touch '{self.temp / 'listed'}'; echo '{{}}'; fi",
+        )
+        self.record(status=130)
+        self.assertFalse((self.temp / "listed").exists())
+        self.assertEqual(self.files(), [])
 
     def test_waits_for_another_run(self):
         self.record()

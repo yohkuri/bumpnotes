@@ -10,10 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from bumpnotes import paths
-from bumpnotes.installed import Item, Reading
+from bumpnotes.installed import Item, Reading, check_versions
 from bumpnotes.versions import sort_key, without_revision
 
 FORMAT = 1
+# The kinds of change that have a number, and the others.
+UPDATES = ("upgrade", "downgrade")
+_OTHERS = ("revision", "addition", "removal")
 
 type Record = dict[str, Any]
 
@@ -59,11 +62,24 @@ def _load(path: Path) -> Record:
     try:
         record = json.loads(path.read_bytes())
         if record["format"] == FORMAT:
-            record["items"].items()
+            _check(record)
             return record
     except (AttributeError, LookupError, TypeError, ValueError) as error:
         raise HistoryError(f"{path} is not a record: {error!r}") from error
     raise HistoryError(f"{path} has format {record['format']}, not {FORMAT}")
+
+
+def _check(record: Record) -> None:
+    """Raise an error for what would fail later, or shift the numbers of updates."""
+    if datetime.fromisoformat(record["time"]).tzinfo is None:
+        raise ValueError("the time has no time zone")
+    check_versions(record["items"])
+    for change in record["changes"]:
+        if change["kind"] in UPDATES:
+            check_versions({side: change[side] for side in ("old", "new")})
+            record["items"][change["item"]]
+        elif change["kind"] not in _OTHERS:
+            raise ValueError(f"unknown kind of change {change['kind']!r}")
 
 
 def next_record(last: Record | None, reading: Reading) -> Record | None:

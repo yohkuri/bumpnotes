@@ -1,5 +1,6 @@
 """What the tests of the commands share."""
 
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,9 @@ class CommandTest(unittest.TestCase):
     """Run bumpnotes with directories and commands of its own."""
 
     def setUp(self):
+        # What a shell runs in the background starts with this ignored.
+        handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, handler)
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.bin = self.temp / "bin"
         self.bin.mkdir()

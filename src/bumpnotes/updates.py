@@ -64,7 +64,7 @@ def read_runs(directory: Path) -> list[Run]:
                 item=record["items"][change["item"]],
             )
             for change in changes
-            if change["kind"] in ("upgrade", "downgrade")
+            if change["kind"] in history.UPDATES
         ]
         revisions = sum(change["kind"] == "revision" for change in changes)
         runs.append(Run(datetime.fromisoformat(record["time"]), updates, revisions))

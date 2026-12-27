@@ -14,7 +14,7 @@ from bumpnotes import display, releases, sources
 from bumpnotes.updates import Update
 
 GH = """#!{python}
-import json, sys
+import json, os, signal, sys, time
 from pathlib import Path
 
 temp = Path({temp!r})
@@ -24,6 +24,10 @@ number = int(fields.get("after", 0))
 with (temp / "calls").open("a") as calls:
     calls.write(f"{{repository}} {{number}}\\n")
 pages = json.loads((temp / "pages.json").read_text())[repository]
+if pages[number] == "interrupt":
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(0.5)
+    pages[number] = []
 if isinstance(pages[number], str):
     sys.exit(pages[number])
 page = {{
@@ -334,6 +338,8 @@ class FetchTest(HistoryTest):
             ],
         )
         self.assertEqual(len(self.calls()), 2 * releases.PAGE_LIMIT)
+        self.assertTrue(self.outcome().startswith("1 release (partial)  "))
+        self.assertEqual(self.calls(), [])
 
     def test_leaves_out_drafts(self):
         self.update("formula:tool", "1.1", "1.3")
@@ -482,6 +488,8 @@ class FetchTest(HistoryTest):
             "[]",
             json.dumps(entry | {"format": 0}),
             json.dumps(entry | {"releases": []}),
+            json.dumps(entry | {"releases": [entry["releases"][0] | {"text": None}]}),
+            json.dumps(entry | {"status": "failed"}),
             json.dumps(entry | {"time": "2026-01-01T00:00:00"}),
         ):
             with self.subTest(text=text):
@@ -508,6 +516,12 @@ class FetchTest(HistoryTest):
         output = self.fetch(5, 6, 4).stdout
         self.assertEqual(output.count("3 → 4"), 2)
         self.assertEqual(len(self.calls()), 2)
+
+    def test_starts_nothing_after_an_interruption(self):
+        self.update("formula:tool", "1", "2")
+        self.publish("interrupt", [release("2")], [release("1")])
+        self.assertEqual(self.fetch(1, status=130).stderr, "")
+        self.assertEqual(len(self.calls()), 1)
 
     def test_leaves_the_paging_to_bat(self):
         self.update("formula:tool", "1", "2")

@@ -20,7 +20,7 @@ LIFETIME = timedelta(days=1)
 def fetch(repository: str, old: str, new: str) -> Result:
     """Give the releases from the cache, or from GitHub if that is too old."""
     # Versions can differ only in case, which the names of files often ignore.
-    name = sha256(f"{repository} {old} {new}".encode()).hexdigest()
+    name = sha256(repr((repository, old, new)).encode()).hexdigest()
     # Apart from the records, which can be in the same directory.
     directory = paths.directory("XDG_CACHE_HOME", ".cache") / "releases"
     path = directory / f"{name}.json"
@@ -43,9 +43,14 @@ def fetch(repository: str, old: str, new: str) -> Result:
 def _load(path: Path) -> tuple[datetime, Result] | None:
     try:
         entry = json.loads(path.read_bytes())
-        if entry["format"] != FORMAT or not entry["releases"]:
-            return None
         chosen = [Release(**release) for release in entry["releases"]]
+        fields = [value for release in chosen for value in vars(release).values()]
+        if (
+            entry["format"] != FORMAT
+            or entry["status"] not in ("fetched", "partial")
+            or not (chosen and all(isinstance(value, str) for value in fields))
+        ):
+            return None
         time = datetime.fromisoformat(entry["time"]).astimezone(UTC)
         return time, Result(entry["status"], chosen)
     except OSError, LookupError, TypeError, ValueError:
