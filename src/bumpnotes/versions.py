@@ -2,8 +2,8 @@
 
 import re
 
-_PRERELEASE = frozenset(
-    "alpha beta canary dev eap milestone next nightly pre preview rc snapshot".split()
+PRERELEASES = (
+    "alpha beta canary dev eap milestone next nightly preview pre rc snapshot".split()
 )
 # The last group is the digit that follows a word directly, if there is one.
 _PART = re.compile(r"([0-9]+)|([a-z]+)(?=([0-9])?)")
@@ -20,8 +20,9 @@ def sort_key(version: str) -> Key:
     parts = []
     for number, word, digit in _PART.findall(without_v(version.lower())):
         if number:
-            parts.append((3, int(number), ""))
-        elif word in _PRERELEASE or (word in ("a", "b") and digit):
+            digits = number.lstrip("0")
+            parts.append((3, len(digits), digits))
+        elif word in PRERELEASES or (word in ("a", "b") and digit):
             parts.append((0, 0, word))
         else:
             parts.append((2, 0, word))

@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Any
 from xml.parsers.expat import ExpatError
 
+# Every command imports this module, but only record reads the versions.
+lazy from concurrent.futures import ThreadPoolExecutor
+
 from bumpnotes import commands
 
 APPLICATIONS = Path("/Applications")
@@ -30,8 +33,9 @@ class ReadError(Exception):
 @dataclass
 class Reading:
     items: dict[str, Item] = field(default_factory=dict)
-    # Items that are installed, but whose version could not be read.
-    undetermined: set[str] = field(default_factory=set)
+    # Items that are installed, but whose version could not be read, with the rest
+    # of what is known about them.
+    undetermined: dict[str, Item] = field(default_factory=dict)
     # The kinds, such as "mise", of which nothing could be read.
     failed: set[str] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
@@ -42,7 +46,7 @@ class Reading:
 
 def read_installed() -> Reading:
     reading = Reading()
-    with commands.pool() as pool:
+    with ThreadPoolExecutor() as pool:
         brew = pool.submit(_read, ("formula", "cask"), _read_brew)
         mise = pool.submit(_read, ("mise",), _read_mise)
     for part in (brew.result(), mise.result()):
@@ -59,12 +63,14 @@ def _read(kinds: tuple[str, ...], read: Callable[[Reading], None]) -> Reading:
     reading = Reading()
     try:
         read(reading)
-        reading.items = {
-            name: item
-            for name, item in reading.items.items()
-            if item["version"] != "latest"
-        }
-        check_versions(reading.items)
+        for name, item in list(reading.items.items()):
+            if item["version"] == "latest":
+                del reading.items[name]
+            elif item["version"] is None:
+                del reading.items[name]
+                known = item.keys() - {"version", "build"}
+                reading.undetermined[name] = {key: item[key] for key in known}
+        _check_versions(reading)
         return reading
     except ReadError as error:
         warning = str(error)
@@ -73,11 +79,11 @@ def _read(kinds: tuple[str, ...], read: Callable[[Reading], None]) -> Reading:
     return Reading(failed=set(kinds), warnings=[warning], complete=False)
 
 
-def check_versions(items: dict[str, Item]) -> None:
-    """Refuse what cannot be compared with the versions of another run."""
-    for name, item in items.items():
+def _check_versions(reading: Reading) -> None:
+    """Keep out of the history what the next run could not compare."""
+    for name, item in reading.items.items():
         version, build = item["version"], item.get("build")
-        if not (version and isinstance(version, str) and isinstance(build or "", str)):
+        if not (version and isinstance(version, str) and isinstance(build, str | None)):
             raise TypeError(f"{name} has version {version!r} and build {build!r}")
 
 
@@ -131,7 +137,7 @@ def _json(*command: str) -> Any:
 
 
 def _read_brew(reading: Reading) -> None:
-    with commands.pool(1) as pool:
+    with ThreadPoolExecutor(1) as pool:
         metadata = pool.submit(_json, "brew", "info", "--installed", "--json=v2")
         listed = _json("brew", "list", "--versions", "--json")
     formulae: dict[str, Any] = {}
@@ -149,7 +155,7 @@ def _read_brew(reading: Reading) -> None:
         try:
             reading.items[name] = _formula(entry, formulae.get(entry["name"]))
         except ReadError:
-            reading.undetermined.add(name)
+            reading.undetermined[name] = {}
     for entry in _list(listed["casks"]):
         if entry["versions"] == ["latest"]:
             continue
@@ -157,13 +163,11 @@ def _read_brew(reading: Reading) -> None:
         try:
             reading.items[name] = _cask(casks.get(entry["token"]))
         except ReadError:
-            reading.undetermined.add(name)
+            reading.undetermined[name] = {}
 
 
 def _formula(listed: dict[str, Any], info: dict[str, Any] | None) -> Item:
     version = listed["linked_version"] or listed["optlinked_version"]
-    if version is None:
-        raise ReadError("no version")
     if info is None:
         return {"version": version}
     urls = info["urls"]
@@ -185,8 +189,6 @@ def _cask(info: dict[str, Any] | None) -> Item:
     if info is None:
         raise ReadError("no metadata")
     version, build, self_updating = _cask_version(info)
-    if version is None:
-        raise ReadError("no version")
     return {
         "version": version,
         "build": build,

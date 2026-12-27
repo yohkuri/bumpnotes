@@ -2,11 +2,13 @@
 
 import argparse
 import os
+import signal
 import sys
 from collections import Counter
 from datetime import datetime
+lazy from concurrent.futures import ThreadPoolExecutor
 
-from bumpnotes import commands, display, history, updates
+from bumpnotes import display, history, updates
 from bumpnotes.installed import Item, read_installed
 
 # Only fetch needs these, and the other commands start faster without them.
@@ -18,16 +20,21 @@ WORKERS = 8
 
 
 def main() -> int:
+    # Let Ctrl-C end this at once. As an exception, it would only reach the main
+    # thread, and the others would go on. What a shell runs in the background
+    # keeps ignoring it.
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     parser = argparse.ArgumentParser(
         prog="bumpnotes",
         description="Read what changed in the software an update just upgraded.",
     )
-    subparsers = parser.add_subparsers(required=True, metavar="COMMAND")
-    record = subparsers.add_parser(
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+    record = commands.add_parser(
         "record", help="record the installed versions and what changed"
     )
     record.set_defaults(run=_record)
-    list_ = subparsers.add_parser("list", help="list the recorded updates")
+    list_ = commands.add_parser("list", help="list the recorded updates")
     list_.add_argument(
         "-n",
         dest="number",
@@ -42,7 +49,7 @@ def main() -> int:
         help="also show formulae that are installed only as dependencies",
     )
     list_.set_defaults(run=_list)
-    fetch = subparsers.add_parser(
+    fetch = commands.add_parser(
         "fetch", help="fetch the release notes for the recorded updates"
     )
     fetch.add_argument(
@@ -60,8 +67,6 @@ def main() -> int:
             return arguments.run(arguments)
         finally:
             sys.stdout.flush()
-    except KeyboardInterrupt:
-        return 130
     except BrokenPipeError:
         # Whatever read the output, such as head, has seen enough. Python would
         # complain when it flushes the rest at the end.
@@ -183,7 +188,7 @@ def _fetch(arguments: argparse.Namespace) -> int:
 
 
 def _fetch_all(keys: set[sources.Key]) -> dict[sources.Key, Result]:
-    with commands.pool(WORKERS) as pool:
+    with ThreadPoolExecutor(WORKERS) as pool:
         fetched = pool.map(lambda key: cache.fetch(*key), keys)
         return dict(zip(keys, fetched, strict=True))
 
@@ -226,7 +231,7 @@ def _change(update: updates.Update) -> str:
     """Give both versions, with the builds when only those tell them apart."""
 
     def text(item: Item) -> str:
-        build = item.get("build") if same else None
+        build = item["build"] if same else None
         return f"{item['version']} ({build})" if build else item["version"]
 
     same = update.old["version"] == update.new["version"]

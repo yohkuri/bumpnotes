@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -31,6 +32,10 @@ def show(text: str) -> int:
     text = clean(text)
     if sys.stdout.isatty() and shutil.which("bat"):
         command = ["bat", "--language=markdown", "--style=plain"]
-        return subprocess.run(command, input=text, encoding="utf-8").returncode
+        # Ctrl-C is for the pager now, and not for what waits for it.
+        signal.signal(signal.SIGINT, lambda *_: None)
+        status = subprocess.run(command, input=text, encoding="utf-8").returncode
+        # The way a shell gives the signal that ended a command.
+        return status if status >= 0 else 128 - status
     print(text)
     return 0

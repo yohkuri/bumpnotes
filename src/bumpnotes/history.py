@@ -1,7 +1,6 @@
 """Keep the installed versions, and what changed between two readings."""
 
 import fcntl
-import json
 import os
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
@@ -9,14 +8,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from bumpnotes import paths
-from bumpnotes.installed import Item, Reading, check_versions
+from bumpnotes import checked, paths
+from bumpnotes.installed import Item, Reading
 from bumpnotes.versions import sort_key, without_revision
 
-FORMAT = 1
-# The kinds of change that have a number, and the others.
-UPDATES = ("upgrade", "downgrade")
-_OTHERS = ("revision", "addition", "removal")
+FORMAT = 2
 
 type Record = dict[str, Any]
 
@@ -60,28 +56,12 @@ def _files(directory: Path) -> Iterable[Path]:
 
 def _load(path: Path) -> Record:
     try:
-        record = json.loads(path.read_bytes())
-        if record["format"] == FORMAT:
-            _check(record)
-            return record
-    except (AttributeError, LookupError, TypeError, ValueError) as error:
-        raise HistoryError(f"{path} is not a record: {error!r}") from error
-    raise HistoryError(f"{path} has format {record['format']}, not {FORMAT}")
-
-
-def _check(record: Record) -> None:
-    """Raise an error for what would fail later, or shift the numbers of updates."""
-    if datetime.fromisoformat(record["time"]).tzinfo is None:
-        raise ValueError("the time has no time zone")
-    check_versions(record["items"])
-    if not all(isinstance(name, str) for name in record["undetermined"]):
-        raise TypeError("not every undetermined item is a name")
-    for change in record["changes"]:
-        if change["kind"] in UPDATES:
-            check_versions({side: change[side] for side in ("old", "new")})
-            record["items"][change["item"]]
-        elif change["kind"] not in _OTHERS:
-            raise ValueError(f"unknown kind of change {change['kind']!r}")
+        record = checked.load(path.read_bytes())
+    except checked.DamagedError as error:
+        raise HistoryError(f"{path} is damaged") from error
+    if record["format"] != FORMAT:
+        raise HistoryError(f"{path} has format {record['format']}, not {FORMAT}")
+    return record
 
 
 def next_record(last: Record | None, reading: Reading) -> Record | None:
@@ -95,10 +75,10 @@ def next_record(last: Record | None, reading: Reading) -> Record | None:
     # What was not read this time, such as the metadata, stays as it was.
     items = {name: before.get(name, {}) | new for name, new in reading.items.items()}
     kept = _not_read(before, reading)
-    items |= {name: before[name] for name in kept}
+    items |= {name: before[name] | reading.undetermined.get(name, {}) for name in kept}
     # Since the first record, these are installed without a known version.
     unknown = set(last["undetermined"]) - before.keys() if last else set()
-    still_unknown = _not_read(unknown, reading) if last else reading.undetermined
+    still_unknown = _not_read(unknown, reading) if last else {*reading.undetermined}
     # More than the versions counts here. The next record can depend on this one
     # for the rest, such as whether a formula is a dependency.
     if last and items == before and still_unknown == unknown:
@@ -137,8 +117,8 @@ def save(directory: Path, record: Record) -> None:
     path = directory / f"{time:%Y%m%dT%H%M%S.%fZ}.json"
     # Only one run holds the lock, so a leftover can be overwritten.
     temporary = directory / "record.tmp"
-    with temporary.open("w", encoding="utf-8") as file:
-        json.dump(record, file, ensure_ascii=False, indent=1)
+    with temporary.open("wb") as file:
+        file.write(checked.dump(record))
         file.flush()
         os.fsync(file.fileno())
     temporary.replace(path)

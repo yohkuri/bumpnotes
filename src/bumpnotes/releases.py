@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from bumpnotes import commands
-from bumpnotes.versions import is_prerelease, sort_key, without_v
+from bumpnotes.versions import PRERELEASES, is_prerelease, sort_key, without_v
 
 PAGE_LIMIT = 10
 TIMEOUT = 30
@@ -25,6 +25,17 @@ query($owner: String!, $name: String!, $after: String) {
   }
 }
 """
+
+_WORDS = "|".join(PRERELEASES)
+# The end of a prefix that already has a part of the version: v11.2.3 is not a
+# tag for 1.2.3, and v2-rc1 not one for 1.
+_CUT_VERSION = re.compile(
+    rf"[0-9.]$|(?:^|[^a-z0-9])v?[0-9][0-9.]*[-_+]?(?:{_WORDS})?[-_.]?$", re.IGNORECASE
+)
+# A product whose name starts with a digit, such as 2fa-v1.0. 3.8a is a version.
+_PRODUCT = re.compile(
+    rf"[0-9]+(?!(?:{_WORDS})\b)[a-z][a-z-]*[-_/@]v?[0-9]", re.IGNORECASE
+)
 
 type Node = dict[str, Any]
 
@@ -61,7 +72,7 @@ def fetch(repository: str, old: str, new: str) -> Result:
     """Give the releases after the old version, up to and including the new one."""
     nodes: list[Node] = []
     selected: list[Node] = []
-    count = 0
+    count = between = 0
     cursor = None
     reached = complete = False
     try:
@@ -69,14 +80,14 @@ def fetch(repository: str, old: str, new: str) -> Result:
             page = _page(repository, cursor)
             count += len(page["nodes"])
             nodes += (node for node in page["nodes"] if not node["isDraft"])
-            before = len(selected)
+            before = between
             selected = select(nodes, old, new)
+            # The new version itself can have more than one tag.
+            between = len(selected) - len(select(nodes, new, new))
             # The list goes by when a release was created. A fix to an older
             # series can therefore come before releases that belong in between,
             # so after the old version, go on until a page has none of those.
-            if not page["pageInfo"]["hasNextPage"] or (
-                reached and len(selected) == before
-            ):
+            if not page["pageInfo"]["hasNextPage"] or (reached and between == before):
                 complete = True
                 break
             cursor = page["pageInfo"]["endCursor"]
@@ -152,11 +163,7 @@ def _is_other_product(nodes: list[Node], old: str, new: str) -> bool:
     prefix = _find_prefix(nodes, new)
     if prefix is None or _has_both(nodes, old, new):
         return False
-    # v2-rc1 has the same prefix as v2, and is not a tag for 1.
-    others = [
-        node for node in nodes if not _version(node["tagName"], prefix)[:1].isdigit()
-    ]
-    return bool(_prefixes(others, old))
+    return bool(_prefixes(nodes, old))
 
 
 def _find_prefix(nodes: list[Node], new: str) -> str | None:
@@ -177,19 +184,18 @@ def _prefixes(nodes: list[Node], version: str) -> set[str]:
         if not tag.endswith(version):
             continue
         prefix = tag.removesuffix(version)
-        # v11.2.3 is not a tag for 1.2.3.
-        if re.search(r"[0-9.]$", prefix):
-            continue
-        # Projects start or stop using the "v" along the way.
-        prefixes.add("" if prefix == "v" else prefix)
+        if not _CUT_VERSION.search(prefix):
+            # Projects start or stop using the "v" along the way.
+            prefixes.add(prefix.removesuffix("v"))
     return prefixes
 
 
 def _version(tag: str, prefix: str) -> str:
     """Give the version in a tag, or nothing if the tag has another prefix."""
-    if not prefix:
-        return without_v(tag)
-    return tag.removeprefix(prefix) if tag.startswith(prefix) else ""
+    if not tag.startswith(prefix):
+        return ""
+    version = without_v(tag.removeprefix(prefix))
+    return "" if _PRODUCT.match(version) else version
 
 
 def _page(repository: str, cursor: str | None) -> dict[str, Any]:

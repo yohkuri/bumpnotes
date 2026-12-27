@@ -1,6 +1,5 @@
 """Keep fetched release notes for a while."""
 
-import json
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -8,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from bumpnotes import paths, releases
+from bumpnotes import checked, paths, releases
 from bumpnotes.releases import Release, Result
 
 # To be raised as well when other releases would be chosen than before.
@@ -42,20 +41,14 @@ def fetch(repository: str, old: str, new: str) -> Result:
 
 def _load(path: Path) -> tuple[datetime, Result] | None:
     try:
-        entry = json.loads(path.read_bytes())
-        chosen = [Release(**release) for release in entry["releases"]]
-        fields = [value for release in chosen for value in vars(release).values()]
-        if (
-            entry["format"] != FORMAT
-            or entry["status"] not in ("fetched", "partial")
-            or not (chosen and all(isinstance(value, str) for value in fields))
-        ):
-            return None
-        time = datetime.fromisoformat(entry["time"]).astimezone(UTC)
-        return time, Result(entry["status"], chosen)
-    except OSError, LookupError, TypeError, ValueError:
+        entry = checked.load(path.read_bytes())
+    except OSError, checked.DamagedError:
         # It can be fetched again.
         return None
+    if entry["format"] != FORMAT:
+        return None
+    chosen = [Release(**release) for release in entry["releases"]]
+    return datetime.fromisoformat(entry["time"]), Result(entry["status"], chosen)
 
 
 def _save(path: Path, time: datetime, result: Result) -> None:
@@ -67,8 +60,6 @@ def _save(path: Path, time: datetime, result: Result) -> None:
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     # Two runs can fetch the same thing at once, so the name has to differ.
-    with NamedTemporaryFile(
-        "w", dir=path.parent, suffix=".tmp", delete=False, encoding="utf-8"
-    ) as file:
-        json.dump(entry, file, indent=1)
+    with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+        file.write(checked.dump(entry))
     Path(file.name).replace(path)

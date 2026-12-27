@@ -3,6 +3,7 @@
 import json
 import os
 import pty
+import signal
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -10,7 +11,7 @@ from itertools import pairwise
 
 from support import HistoryTest
 
-from bumpnotes import display, releases, sources
+from bumpnotes import checked, display, releases, sources
 from bumpnotes.updates import Update
 
 GH = """#!{python}
@@ -91,7 +92,7 @@ class SelectTest(unittest.TestCase):
     def test_gives_nothing_without_the_new_version(self):
         self.assert_selected("", ["v1.3", "v1.1", "v1.0"], "1.0", "1.2")
         # Part of another version.
-        self.assert_selected("", ["v11.2.3", "v0.1.2.3"], "1.2.2", "1.2.3")
+        self.assert_selected("", ["v11.2.3", "v0.1.2.3", "lib21.2.3"], "1.2.2", "1.2.3")
         # Another spelling, which may be another release.
         self.assert_selected("", ["v1.2+3", "v1.2.2"], "1.2.2", "1.2.3")
         tags = ["v1.2+3", "v1.2.3", "v1.2.2"]
@@ -229,12 +230,12 @@ class FetchTest(HistoryTest):
     def cache_entry(self):
         """Give the only file in the cache, and what it holds."""
         (path,) = (self.temp / "cache" / "bumpnotes" / "releases").iterdir()
-        return path, json.loads(path.read_text())
+        return path, checked.load(path.read_bytes())
 
     def age_cache(self, **age):
         path, entry = self.cache_entry()
         time = datetime.fromisoformat(entry["time"]) - timedelta(**age)
-        path.write_text(json.dumps(entry | {"time": time.isoformat()}))
+        path.write_bytes(checked.dump(entry | {"time": time.isoformat()}))
         return time
 
     def test_shows_the_notes_newest_first(self):
@@ -314,10 +315,10 @@ class FetchTest(HistoryTest):
             [release("v1.1.1")],
             [release("v1.3"), release("v1.1")],
             [release("v1.2")],
-            [release("v1.0")],
+            [release("v1.0"), release("1.4")],
             [release("v0.9")],
         )
-        self.assertTrue(self.outcome().startswith("3 releases  "))
+        self.assertTrue(self.outcome().startswith("4 releases  "))
         self.assertEqual(len(self.calls()), 5)
 
     def test_does_not_show_the_notes_of_another_product(self):
@@ -328,6 +329,11 @@ class FetchTest(HistoryTest):
             ("2.1", "2.2", [["lib-v2.2", "v2.1"], ["lib-v2.1"]], "1 release  "),
             # Or it was not released, and only looks like part of another tag.
             ("1", "3", [["v3", "v2-rc1"]], "1 release  "),
+            ("1", "3", [["tool-v3", "v2-rc1", "v2-rc2"]], "1 release  "),
+            ("1.0", "3.0", [["v3.0", "2fa-v1.0", "2fa-v0.9"]], "not found (ambi"),
+            ("1.0", "3.0", [["v3.0", "2fa-v1.5", "2fa-2.0", "v1.0"]], "1 release  "),
+            ("1.0", "3.0", [["tool-3.0", "tool-v2.0", "tool-v1.0"]], "2 releases  "),
+            ("1.0", "3.0", [["tool-v3.0", "tool-2.0", "tool-1.0"]], "2 releases  "),
         ):
             with self.subTest(pages=pages):
                 self.pages.clear()
@@ -506,14 +512,12 @@ class FetchTest(HistoryTest):
         self.publish([release("2"), release("1")])
         self.fetch(1)
         path, entry = self.cache_entry()
+        written = path.read_text()
         for text in (
-            "{",
-            "[]",
-            json.dumps(entry | {"format": 0}),
-            json.dumps(entry | {"releases": []}),
-            json.dumps(entry | {"releases": [entry["releases"][0] | {"text": None}]}),
-            json.dumps(entry | {"status": "failed"}),
-            json.dumps(entry | {"time": "2026-01-01T00:00:00"}),
+            "",
+            written[:-1],
+            written.replace("fetched", "partial"),
+            checked.dump(entry | {"format": 0}).decode(),
         ):
             with self.subTest(text=text):
                 self.calls()
@@ -543,8 +547,12 @@ class FetchTest(HistoryTest):
     def test_starts_nothing_after_an_interruption(self):
         self.update("formula:tool", "1", "2")
         self.publish("interrupt", [release("2")], [release("1")])
-        self.assertEqual(self.fetch(1, status=130).stderr, "")
+        self.assertEqual(self.fetch(1, status=-signal.SIGINT).stderr, "")
         self.assertEqual(len(self.calls()), 1)
+        # What a shell runs in the background ignores it.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        self.fetch(1)
+        self.assertEqual(len(self.calls()), 3)
 
     def test_leaves_the_paging_to_bat(self):
         self.update("formula:tool", "1", "2")
@@ -560,8 +568,11 @@ class FetchTest(HistoryTest):
         text = shown.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("--language=markdown --style=plain━━ 1 "), text)
         self.assertIn("\nab", text)
-        self.command("bat", "#!/bin/sh\nexit 3\n")
+        # Ctrl-C reaches both, and is for the pager.
+        self.command("bat", "#!/bin/sh\nkill -INT $PPID; exit 3\n")
         self.fetch_on_terminal(status=3)
+        self.command("bat", "#!/bin/sh\nkill -INT $$\n")
+        self.fetch_on_terminal(status=130)
         # Not into a pipe.
         shown.unlink()
         self.assertIn("\nab\n", self.fetch(1).stdout)

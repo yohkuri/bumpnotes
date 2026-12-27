@@ -65,6 +65,8 @@ would look newly installed the next time.
 - Each file holds the version of its format. File names start with the time in
   UTC and sort in that order, and the last one is the baseline. After the clock
   was set back, a record takes the time right after the one before it.
+- Each file also holds a checksum of its content. A record that was damaged, or
+  changed by hand, is refused instead of compared with or listed.
 - A run that finds nothing new to compare with writes nothing. When only
   something other than a version is new, such as a formula that is no longer
   just a dependency, it writes a record without changes: the next run may not be
@@ -80,11 +82,12 @@ series of one tool apart.
 
 A change is an upgrade, a revision-only change, a downgrade, an addition or a
 removal. An item that could not be read is marked as undetermined and keeps its
-previous version, so that a failed read does not look like a removal. When
-`brew` or `mise` itself fails, that holds for every item that comes from it: an
-item is removed only when a list that was read successfully no longer has it.
-An item whose version could not be read for the first record is marked as well,
-so that it does not look like an addition once it can be read.
+previous version, so that a failed read does not look like a removal. The rest of
+what is known about it is still updated. When `brew` or `mise` itself fails, that
+holds for every item that comes from it: an item is removed only when a list that
+was read successfully no longer has it. An item whose version could not be read
+for the first record is marked as well, so that it does not look like an addition
+once it can be read.
 
 The record also keeps each item's repository and homepage, so that the notes of
 something removed later can still be found. When that metadata cannot be read,
@@ -147,12 +150,13 @@ out.
    same query returns their text.
 2. Find the tag that ends with the new version, without the revision that
    Homebrew appends, such as the `_2` in `1.3.0_2`. What comes before the version
-   is the repository's tag prefix, such as `v` or `rust-v`. It must not end in a
-   digit or a dot: `v11.2.3` is not a tag for `1.2.3`. A plain `v` counts as no
-   prefix, because projects start or stop using it. With more than one prefix
-   left, the repository holds several products, and none is chosen. The same goes
-   when only tags with another prefix have the old version. That also leaves out
-   the notes of the one update in which a project changed its prefix, because
+   is the repository's tag prefix, such as `rust-` in `rust-v1.3.0`. It must not
+   end in a digit or a dot, or with a part of a version: `v11.2.3` is not a tag
+   for `1.2.3`, and `v2-rc1` not one for `1`. A `v` right before the version is
+   not part of it, because projects start or stop using it. With more than one
+   prefix, the repository holds several products, and none is chosen. The same
+   goes when only tags with another prefix have the old version. That also leaves
+   out the notes of the one update in which a project changed its prefix, because
    the notes of another product would be worse than a link.
 3. Take the stable releases with that prefix, from just after the old version up
    to and including the new one. Versions are compared with digits and letters
@@ -186,7 +190,8 @@ edited after they are published. When fetching them again fails, the old ones
 are shown and marked as such. When they are no longer found, they are dropped.
 The cache goes by the repository and the versions, not by the number of the
 update. It holds the text as it was written, so that a change to how text is
-cleaned also reaches what was fetched before.
+cleaned also reaches what was fetched before. A damaged file is fetched again,
+which its checksum tells.
 
 ## Showing text from outside
 
