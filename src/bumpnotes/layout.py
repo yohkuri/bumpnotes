@@ -1,5 +1,6 @@
 """Lay out Markdown for the terminal, with rich."""
 
+import html
 import io
 import os
 import re
@@ -13,7 +14,7 @@ from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_block import StateBlock, reference
-from markdown_it.rules_inline import StateInline, escape, html_inline
+from markdown_it.rules_inline import StateInline, autolink, escape, html_inline
 from markdown_it.token import Token
 from rich.cells import cell_len, split_graphemes
 from rich.console import Console
@@ -34,9 +35,12 @@ WIDEST = 100
 # How many characters to lay out, and to make of them. That takes about a second for
 # ordinary text.
 LIMIT = 1_000_000
-# How many lines of one release to draw, each counted again for all that is around it.
-# That takes up to three seconds.
-LINES = 150_000
+# How long the text of one release can be with the addresses that are added. GitHub
+# allows half of that.
+LONGEST = 250_000
+# How many parts of lines rich can make of one release, again for each quote, list and
+# table around. That takes up to three seconds.
+PARTS = 1_000_000
 # Terminals do not take longer ones.
 LONGEST_LINK = 2083
 # How much space a column needs.
@@ -70,17 +74,18 @@ _OPENING = r"(\[{“‘"
 _NOT_LAST = rf"{_OPENING}（「『【〔〖〘［｛〈《｢"
 _NARROW = rf"[^\s{_WIDE}{_NOT_LAST}]++"
 _WORD = re.compile(
-    rf"(?:[{_NOT_LAST}]++\s*+)*+"
+    rf"[{_NOT_LAST}]*+"
     rf"(?:{_NARROW}(?:[{_OPENING}]++{_NARROW})*+|[{_FLAG}]{{2}}|[^\s{_NOT_LAST}])"
-    rf"[{_NOT_FIRST}]*+"
-    # Only opening ones, up to the end.
-    rf"|[{_NOT_LAST}]++(?:\s*+[{_NOT_LAST}]++)*+"
+    rf"[{_NOT_FIRST}]*+|[{_NOT_LAST}]++"
 )
 _BOUND = re.compile(rf"(?=[{_NOT_FIRST}])|(?<=[{_NOT_LAST}])")
-# The start of an address, from behind such as "https", and what can be its end. In the
-# name of the server, GitHub looks at nothing from a character outside ASCII.
+# The start of an address, from behind such as "https" or without it, and what can be its
+# end. In the name of the server, GitHub looks at nothing from a character outside ASCII.
 _SERVER = re.compile(r"://([^\x00-\x7f]|[a-zA-Z0-9](?:\\?[\w.-])*)", re.ASCII)
-_EDGE = re.compile(r"[\s<]", re.ASCII)
+_WWW = re.compile(r"(?:(?<=[ \t\r\n*_~(])|\A)(www\.(?:\\?[\w.-])*)", re.ASCII)
+_EDGE = re.compile(r"[ \t\r\n<]")
+# Such as "&amp;".
+_REFERENCE = re.compile(r"&#?\w+;", re.ASCII)
 # On what comes from the text, and not from rich.
 _TEXT = Style(meta={"text": True})
 _THEME = Theme({"markdown.code": "cyan", "markdown.code_block": "none"})
@@ -94,6 +99,22 @@ class _Parser(MarkdownIt):
     def normalizeLink(self, url: str) -> str:
         # As GitHub does, and without taking it apart, which can change it.
         return quote(url, safe="!#$%&'()*+,/:;=?@~")
+
+
+class _Console(Console):
+    """Stop when it takes too long, which cannot be told from the text."""
+
+    parts = 0
+
+    def count(self, parts: int) -> None:
+        self.parts += parts
+        if self.parts > PARTS:
+            raise ValueError("this is too much to draw")
+
+    def render_lines(self, *args, **options):
+        lines = super().render_lines(*args, **options)
+        self.count(sum(map(len, lines)))
+        return lines
 
 
 class _Paragraph(Paragraph):
@@ -181,7 +202,7 @@ def lay_out(blocks: Sequence[Block], width: int) -> str:
 
 def _lay_out(text: str, width: int) -> str | None:
     """Give the text as it is shown, or nothing if that is not all of it."""
-    console = Console(
+    console = _Console(
         file=io.StringIO(),
         width=width,
         force_terminal=True,
@@ -196,9 +217,12 @@ def _lay_out(text: str, width: int) -> str | None:
     tokens = _parser().parse(text if text.strip() else "(no text)")
     tokens = list(_adapt(tokens))
     text = _text(tokens)
-    if len(text) > LIMIT or _lines(tokens, width) > LINES:
+    if len(text) > LONGEST:
         return None
-    segments = list(console.render(_Notes(tokens)))
+    segments = []
+    for segment in console.render(_Notes(tokens)):
+        segments.append(segment)
+        console.count(1)
     styled = [(part.text, part.style) for part in segments if part.style]
     # Rich leaves out what has no space left, such as in many lists within each other.
     shown = "".join(text for text, style in styled if style.meta)
@@ -212,19 +236,6 @@ def _lay_out(text: str, width: int) -> str | None:
     return shown.strip("\n")
 
 
-def _lines(tokens: Iterable[Token], width: int) -> int:
-    """Estimate how many lines rich draws, again for each quote and item around."""
-    depth = lines = 0
-    for token in tokens:
-        if token.type.startswith(("blockquote", "list_item")):
-            depth += token.nesting
-        elif token.content:
-            size = max(map(cell_len, (token.content, _text([token]))))
-            size //= max(width - 4 * depth, 1)
-            lines += (token.content.count("\n") + size + 1) * depth
-    return lines
-
-
 def _parser() -> MarkdownIt:
     options = {
         "html": True,
@@ -235,6 +246,10 @@ def _parser() -> MarkdownIt:
     parser = _Parser("commonmark", options)
     parser.block.ruler.at("reference", _reference)
     parser.inline.ruler.at("linkify", _address)
+    # Where it stops within a text, to see whether there is something else.
+    stops = f"{parser.inline.terminator_re.pattern}|{_WWW.pattern}"
+    parser.inline.terminator_re = re.compile(stops, re.ASCII)
+    parser.inline.ruler.at("autolink", _autolink)
     parser.inline.ruler.at("escape", _escape)
     parser.inline.ruler.at("html_inline", _html)
     parser.inline.ruler.push("bracket", _bracket)
@@ -250,32 +265,42 @@ def _reference(state: StateBlock, start: int, end: int, silent: bool) -> bool:
 def _address(state: StateInline, silent: bool) -> bool:
     """Make a link of an address in the text, as GitHub does."""
     source = state.src
-    server = _SERVER.match(source, state.pos, state.posMax)
+    www = _WWW.match(source, state.pos, state.posMax)
+    server = www or _SERVER.match(source, state.pos, state.posMax)
+    # If it is silent, it looks for the end of the text of a link, so within brackets.
+    if not server or silent or state.linkLevel:
+        return False
     # One more, because it could be a part of another word.
     word = re.search(r"[a-zA-Z]*$", source[max(state.pos - 6, 0) : state.pos])
-    scheme = word[0] if word else ""
-    if (
-        # This looks for the end of the text of a link, so it is within brackets.
-        silent
-        or state.linkLevel
-        or not server
-        or category(server[1][0])[0] in "PZ"
-        or scheme.lower() not in ("http", "https", "ftp")
+    scheme = word[0] if word and not www else ""
+    if not www and (
+        scheme.lower() not in ("http", "https", "ftp")
+        or category(server[1][0]).startswith(("P", "Zs"))
     ):
         return False
     # GitHub does not look at the last character of the text.
     parts = source[server.start(1) : min(server.end(), state.posMax - 1)].split(".")
-    if len(parts) <= 11 and "_" in "".join(parts[-2:]):
+    if (www and len(parts) == 1) or (len(parts) <= 11 and "_" in "".join(parts[-2:])):
         return False
     end = _address_end(source, server.start(1), state.posMax)
     text = source[state.pos - len(scheme) : end]
     state.pending = state.pending.removesuffix(scheme)
     link = state.push("link_open", "a", 1)
-    link.attrs = {"href": state.md.normalizeLink(text)}
+    link.attrs = {"href": state.md.normalizeLink(f"http://{text}" if www else text)}
     state.push("text", "", 0).content = text
     state.push("link_close", "a", -1)
     state.pos = end
     return True
+
+
+def _autolink(state: StateInline, silent: bool) -> bool:
+    """Make a link of an address within "<" and ">", which can have references."""
+    found = autolink(state, silent)
+    if found and not silent:
+        link, shown, _ = state.tokens[-3:]
+        shown.content = _REFERENCE.sub(lambda at: html.unescape(at[0]), shown.content)
+        link.attrs = {"href": state.md.normalizeLink(shown.content)}
+    return found
 
 
 def _bracket(state: StateInline, silent: bool) -> bool:

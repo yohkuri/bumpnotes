@@ -292,10 +292,10 @@ the parsed text instead:
   long text in Chinese or Japanese. In paragraphs and headings, those lines are
   also broken between its characters, but not in front of a mark such as `、`.
 - Addresses in the text become links as well, so that each part of one that is
-  broken still opens all of it. Which of them are links, where they
-  end and what they open is the same as on GitHub, even where that is odd: one
-  between `[` and `]` is not a link, and a wide space does not end one. The
-  library that `markdown-it-py` can use for this does not always do the same.
+  broken still opens all of it. Which of them are links, where they end and what
+  page they open is the same as on GitHub, even where that is odd: one between
+  `[` and `]` is not a link, and a wide space does not end one. The library that
+  `markdown-it-py` can use for this does not always do the same.
 - A link without a text shows its address. A release with a link that is too long
   for a terminal is shown as its Markdown.
 - Images are not loaded. Their description is shown, with a link to them. HTML
@@ -309,9 +309,12 @@ the parsed text instead:
   shown as its rows.
 - What is laid out can have a million characters together, with the addresses of
   the links in each of their lines. After that, releases are shown as their
-  Markdown, and so is one with too many lines within others, such as in quotes.
-  Ordinary text of that length takes one or two seconds. The longest release that
-  GitHub allows takes up to about three, whatever is in it.
+  Markdown. So is one that gets twice as long as GitHub allows with the addresses
+  that are added to it, or that `rich` takes too long to draw, such as within many
+  quotes or in narrow columns. How long that takes cannot be told from the text,
+  so that `bumpnotes` counts what `rich` makes, and stops. Ordinary text of a
+  million characters takes one or two seconds. The longest release that GitHub
+  allows takes up to about three, whatever is in it.
 - `fetch` on its own opens `less` as `browse` does, but only for what `less`
   cannot show at once.
 

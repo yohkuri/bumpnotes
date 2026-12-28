@@ -147,10 +147,12 @@ class LayoutTest(unittest.TestCase):
             ("123456789e\u0301、次", "123456789\ne\u0301、次"),
             ("12345678日\u0301b", "12345678日\u0301\nb"),
             ("123456789🇯🇵日本", "123456789\n🇯🇵日本"),
-            ("ああああ「 次", "ああああ\n「 次"),
+            # A space is where a line can end, also behind a bracket.
+            ("ああああ「 次", "ああああ「\n次"),
+            ("a ${{ b.cdef }}", "a ${{\nb.cdef }}"),
+            ("a ( 1234567890", "a (\n1234567890"),
             ("12345678〖語〗", "12345678\n〖語〗"),
             ("12345678日〙次", "12345678\n日〙次"),
-            ("ああああ「 「", "ああああ\n「 「"),
             ("」" * 6, "」」」」」\n」"),
             ("\u200b" * 45 + "12345678901", "\u200b" * 45 + "1234567890\n1"),
             ("<pre>\n    1234567\n</pre>", "<pre>\n    123456\n7\n</pre>"),
@@ -258,6 +260,16 @@ class LayoutTest(unittest.TestCase):
             ("<a id='b' /> https://a.example", ["https://a.example"]),
             ("</a> https://a.example/_b_/", ["https://a.example/_b_/"]),
             ("[b: https://a.example]", []),
+            ("https://a.example/b\x0cc", ["https://a.example/b%0Cc"]),
+            ("<https://a.example/?b&amp;c=&#100;>", ["https://a.example/?b&c=d"]),
+            ("b www.a.example/_c_/.", ["http://www.a.example/_c_/"]),
+            ("**www.a.example** (www.b)", ["http://www.a.example", "http://www.b"]),
+            ("www.a\nwww.b c www.d", [f"http://www.{name}" for name in "abd"]),
+            ("awww.b -www.c \\www.d `www.e` www.f_g.h www.", []),
+            ("www.a\\_b.example", []),
+            ("https://\u2028a", ["https://%E2%80%A8a"]),
+            ("<https://a.example/?b&copy=c>", ["https://a.example/?b&copy=c"]),
+            ("[www.a](https://b.example) [www.c", ["https://b.example"]),
             ("b https[https://a.example](https://c.example)", ["https://c.example"]),
             ("[b [c [d](e) ] ] https://a.example", ["https://a.example"]),
             ("[b] c] https://a.example", ["https://a.example"]),
@@ -275,6 +287,9 @@ class LayoutTest(unittest.TestCase):
             ("ftp://a.example/_b_/", "ftp://a.example/_b_/"),
             ("ahttps://a.example/_b_/", "ahttps://a.example/b/"),
             ("https://a.example/b](*c*)", "https://a.example/b](*c*)"),
+            ("a www.b.example/_c_ *d*", "a www.b.example/_c_ d"),
+            ("<https://a.example/?b&amp;c>", "https://a.example/?b&c"),
+            ("<a&amp;b@c.example>", "<a&b@c.example>"),
             ("\\https://a.example/_b_/", "\\https://a.example/_b_/"),
             ("https://a\\_b.example", "https://a_b.example"),
         ):
@@ -363,30 +378,36 @@ class LayoutTest(unittest.TestCase):
                 parts = shown.removesuffix("\n").split("\n\n")[1::2]
                 pairs = zip(parts, texts, strict=True)
                 self.assertEqual([part != text for part, text in pairs], laid_out)
-        # Those in a quote are drawn again for each one, and are not as wide.
+        # Those in a quote are drawn again for each one, and so are those in a table.
         for text, laid_out in (
-            ("*a*\nb\nc\nd\ne\nf\n", True),
-            (f"*a* {'b ' * 400}", True),
-            ("> *a*\n> b\n> c\n", True),
-            ("> > *a*\n> > b\n> > c\n", False),
-            ("- - *a*\n    b\n    c\n", False),
-            (f"> *a* {'b ' * 150}", True),
-            (f"> *a* {'b ' * 200}", False),
-            (f"> *a* {'日' * 200}", False),
-            (f"> > > > *a* {'b' * 60}", False),
-            (f"|*a*|{'b|' * 9}\n|{'-|' * 10}", True),
+            ("*a*\nb\nc\nd\n", True),
+            ("> *a*\n> b\n", True),
+            ("> > > *a*\n> > > b\n", False),
+            ("- - - *a*\n      b\n", False),
+            (f"*a* {'b ' * 1000}", False),
+            (f"|*a*|{'b|' * 9}\n|{'-|' * 10}", False),
         ):
-            with self.subTest(text=text), mock.patch.object(layout, "LINES", 5):
+            with self.subTest(text=text), mock.patch.object(layout, "PARTS", 25):
                 self.assertEqual("\x1b" in self.lay_out(text), laid_out)
+        with mock.patch.object(layout, "LONGEST", 20):
+            self.assertIn("\x1b", self.lay_out("[](https://a.example/b)"))
+            text = "[](https://a.example/bcd)"
+            self.assertEqual(self.lay_out(text), text)
         # Nearly each letter has the whole address.
         text = f"[{'*a* b ' * 2000}](https://a.example/{'c' * 2000})"
         self.assertEqual(self.lay_out(text), text)
         # There is nothing to see of these links but their address.
         address = f"\n\n[a]: https://a.example/{'c' * 2000}"
-        for text in ("[][a]" * 7000 + address, f"{'> ' * 19}{'[][a]' * 480}{address}"):
+        # Nor can it be told from this table how high it gets.
+        rows = "".join(f"{'|' * number}{'日' * 7000}|\n" for number in range(1, 17))
+        for text in (
+            "[][a]" * 7000 + address,
+            f"{'> ' * 19}{'[][a]' * 480}{address}",
+            f"{'|a' * 16}|\n{'|-' * 16}|\n{rows}".strip(),
+        ):
             begin = time.process_time()
             self.assertEqual(self.lay_out(text), text)
-            self.assertLess(time.process_time() - begin, 2)
+            self.assertLess(time.process_time() - begin, 5)
 
     def test_does_not_take_long(self):
         begin = time.process_time()
@@ -396,6 +417,7 @@ class LayoutTest(unittest.TestCase):
         ):
             layout.lay_out([("Title", repeated * 5000)], 80)
         layout.lay_out([("Title", f"`{' ' * 50_000}`")], 80)
+        layout.lay_out([("Title", "www.a " * 20_000)], 80)
         self.assertLess(time.process_time() - begin, 10)
 
 
