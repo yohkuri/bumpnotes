@@ -292,8 +292,10 @@ the parsed text instead:
   long text in Chinese or Japanese. In paragraphs and headings, those lines are
   also broken between its characters, but not in front of a mark such as `、`.
 - Addresses in the text become links as well, so that each part of one that is
-  broken still opens all of it. They end where they do on GitHub, which the
-  library that `markdown-it-py` can use for this does not always do.
+  broken still opens all of it. Which of them are links, where they
+  end and what they open is the same as on GitHub, even where that is odd: one
+  between `[` and `]` is not a link, and a wide space does not end one. The
+  library that `markdown-it-py` can use for this does not always do the same.
 - A link without a text shows its address. A release with a link that is too long
   for a terminal is shown as its Markdown.
 - Images are not loaded. Their description is shown, with a link to them. HTML

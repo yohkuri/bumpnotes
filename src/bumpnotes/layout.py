@@ -6,12 +6,14 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from itertools import chain
 from string import ascii_letters
 from unicodedata import category
+from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_block import StateBlock, reference
-from markdown_it.rules_inline import StateInline
+from markdown_it.rules_inline import StateInline, escape, html_inline
 from markdown_it.token import Token
 from rich.cells import cell_len, split_graphemes
 from rich.console import Console
@@ -48,28 +50,37 @@ _COMMENTS = re.compile(
 _PAGE = re.compile(r"https?://[!-~]+", re.IGNORECASE)
 # Rich fills each line with spaces, which somebody could copy.
 _FILL = re.compile(r"(?: |\x1b\[[0-9;]*m)+$", re.MULTILINE)
+# Two of these make a flag.
+_FLAG = r"\U0001f1e6-\U0001f1ff"
 # Chinese and Japanese have no spaces between the words, so that a line can end after
 # nearly every character. These are not at the start or at the end of one.
-_WIDE = r"\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef\U00020000-\U0003ffff"
+_WIDE = (
+    rf"\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef{_FLAG}"
+    r"\U00020000-\U0003ffff"
+)
 _NOT_FIRST = (
-    r",.:;!?)\]}、。，．・：；？！）」』】〕］｝〉》〜ー々…"
+    r",.:;!?)\]}、。，．・：；？！）」』】〕〗〙］｝〉》〜ー々…"
     r"｡､｣”’ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
     # A part of the character in front.
-    r"\u3099\u309a\uff9e\uff9f\ufe00-\ufe0f\U000e0100-\U000e01ef"
+    r"\u0300-\u036f\u200d\u20d0-\u20f0\u3099\u309a\uff9e\uff9f\ufe00-\ufe0f"
+    r"\U000e0100-\U000e01ef"
 )
 # Those that are also within a word come first.
 _OPENING = r"(\[{“‘"
-_NOT_LAST = rf"{_OPENING}（「『【〔［｛〈《｢"
+_NOT_LAST = rf"{_OPENING}（「『【〔〖〘［｛〈《｢"
 _NARROW = rf"[^\s{_WIDE}{_NOT_LAST}]++"
 _WORD = re.compile(
-    rf"[{_NOT_LAST}]*+(?:{_NARROW}(?:[{_OPENING}]++{_NARROW})*+|[^\s{_NOT_LAST}])"
-    rf"[{_NOT_FIRST}]*+|[{_NOT_LAST}]++"
+    rf"(?:[{_NOT_LAST}]++\s*+)*+"
+    rf"(?:{_NARROW}(?:[{_OPENING}]++{_NARROW})*+|[{_FLAG}]{{2}}|[^\s{_NOT_LAST}])"
+    rf"[{_NOT_FIRST}]*+"
+    # Only opening ones, up to the end.
+    rf"|[{_NOT_LAST}]++(?:\s*+[{_NOT_LAST}]++)*+"
 )
 _BOUND = re.compile(rf"(?=[{_NOT_FIRST}])|(?<=[{_NOT_LAST}])")
 # The start of an address, from behind such as "https", and what can be its end. In the
-# name of the server, GitHub looks at nothing from a second character outside ASCII.
-_SERVER = re.compile(r"://((?:[a-zA-Z0-9]|[^\x00-\x7f])[\w.-]*)", re.ASCII)
-_EDGE = re.compile(r"[\s<\[\]]")
+# name of the server, GitHub looks at nothing from a character outside ASCII.
+_SERVER = re.compile(r"://([^\x00-\x7f]|[a-zA-Z0-9](?:\\?[\w.-])*)", re.ASCII)
+_EDGE = re.compile(r"[\s<]", re.ASCII)
 # On what comes from the text, and not from rich.
 _TEXT = Style(meta={"text": True})
 _THEME = Theme({"markdown.code": "cyan", "markdown.code_block": "none"})
@@ -79,6 +90,10 @@ class _Parser(MarkdownIt):
     def normalizeLinkText(self, link: str) -> str:
         # As it is written, without decoding it.
         return link
+
+    def normalizeLink(self, url: str) -> str:
+        # As GitHub does, and without taking it apart, which can change it.
+        return quote(url, safe="!#$%&'()*+,/:;=?@~")
 
 
 class _Paragraph(Paragraph):
@@ -107,6 +122,8 @@ class _Table(TableElement):
         assert self.header and self.header.row
         rows = [self.header.row, *(self.body.rows if self.body else [])]
         cells = [[cell.content for cell in row.cells] for row in rows]
+        for cell in chain(*cells):
+            cell.stylize(_TEXT)
         if len(cells[0]) * NARROWEST > options.max_width:
             # Rich would leave out what is in them.
             yield from (Text(" | ").join(row) for row in cells)
@@ -131,7 +148,7 @@ class _Notes(Markdown):
 
     def __init__(self, tokens: list[Token]) -> None:
         # The colors are those of the terminal.
-        super().__init__("", code_theme="ansi_dark", style=_TEXT)
+        super().__init__("", code_theme="ansi_dark", style="none")
         self.parsed = tokens
 
 
@@ -175,26 +192,37 @@ def _lay_out(text: str, width: int) -> str | None:
         # Some of it comes before the width.
         _environ={},
     )
-    tokens = _parser().parse(_COMMENTS.sub("", text) or "(no text)")
-    lines = sum(
-        (token.content.count("\n") + len(token.content) // width + 1) * token.level
-        for token in tokens
-    )
-    if lines > LINES:
-        return None
+    text = _COMMENTS.sub("", text)
+    tokens = _parser().parse(text if text.strip() else "(no text)")
     tokens = list(_adapt(tokens))
+    text = _text(tokens)
+    if len(text) > LIMIT or _lines(tokens, width) > LINES:
+        return None
     segments = list(console.render(_Notes(tokens)))
     styled = [(part.text, part.style) for part in segments if part.style]
     # Rich leaves out what has no space left, such as in many lists within each other.
     shown = "".join(text for text, style in styled if style.meta)
     # Each part of a link has all of its address.
     links = sum(len(style.link or "") for _, style in styled)
-    if Counter(_text(tokens)) - Counter(shown) or links > LIMIT:
+    if Counter(text) - Counter(shown) or links > LIMIT:
         return None
     with console.capture() as capture:
         console.print(Segments(segments), crop=False, end="")
     shown = _FILL.sub(lambda match: match[0].replace(" ", ""), capture.get())
     return shown.strip("\n")
+
+
+def _lines(tokens: Iterable[Token], width: int) -> int:
+    """Estimate how many lines rich draws, again for each quote and item around."""
+    depth = lines = 0
+    for token in tokens:
+        if token.type.startswith(("blockquote", "list_item")):
+            depth += token.nesting
+        elif token.content:
+            size = max(map(cell_len, (token.content, _text([token]))))
+            size //= max(width - 4 * depth, 1)
+            lines += (token.content.count("\n") + size + 1) * depth
+    return lines
 
 
 def _parser() -> MarkdownIt:
@@ -207,6 +235,9 @@ def _parser() -> MarkdownIt:
     parser = _Parser("commonmark", options)
     parser.block.ruler.at("reference", _reference)
     parser.inline.ruler.at("linkify", _address)
+    parser.inline.ruler.at("escape", _escape)
+    parser.inline.ruler.at("html_inline", _html)
+    parser.inline.ruler.push("bracket", _bracket)
     return parser.enable(["table", "strikethrough", "linkify"])
 
 
@@ -224,11 +255,12 @@ def _address(state: StateInline, silent: bool) -> bool:
     word = re.search(r"[a-zA-Z]*$", source[max(state.pos - 6, 0) : state.pos])
     scheme = word[0] if word else ""
     if (
-        state.linkLevel
+        # This looks for the end of the text of a link, so it is within brackets.
+        silent
+        or state.linkLevel
         or not server
-        or category(server[1][0]).startswith("P")
+        or category(server[1][0])[0] in "PZ"
         or scheme.lower() not in ("http", "https", "ftp")
-        or not state.pending.endswith(scheme)
     ):
         return False
     # GitHub does not look at the last character of the text.
@@ -237,24 +269,42 @@ def _address(state: StateInline, silent: bool) -> bool:
         return False
     end = _address_end(source, server.start(1), state.posMax)
     text = source[state.pos - len(scheme) : end]
-    if not silent:
-        state.pending = state.pending.removesuffix(scheme)
-        link = state.push("link_open", "a", 1)
-        link.attrs = {"href": state.md.normalizeLink(text)}
-        state.push("text", "", 0).content = text
-        state.push("link_close", "a", -1)
+    state.pending = state.pending.removesuffix(scheme)
+    link = state.push("link_open", "a", 1)
+    link.attrs = {"href": state.md.normalizeLink(text)}
+    state.push("text", "", 0).content = text
+    state.push("link_close", "a", -1)
     state.pos = end
     return True
 
 
+def _bracket(state: StateInline, silent: bool) -> bool:
+    """Count the open brackets, within which GitHub makes no link of an address."""
+    if not silent:
+        if state.src[state.pos] == "[":
+            state.linkLevel += 1
+        elif state.src[state.pos] == "]" and state.linkLevel:
+            state.linkLevel -= 1
+    return False
+
+
+def _html(state: StateInline, silent: bool) -> bool:
+    # GitHub makes a link of an address behind "<a>" as well.
+    level = state.linkLevel
+    found = html_inline(state, silent)
+    state.linkLevel = level
+    return found
+
+
+def _escape(state: StateInline, silent: bool) -> bool:
+    # This would take the first letter of an address.
+    next_one = state.src[state.pos + 1 : state.pos + 2]
+    return not next_one.isalpha() and escape(state, silent)
+
+
 def _address_end(text: str, start: int, end: int) -> int:
-    depth = 0
-    for edge in _EDGE.finditer(text, start, end):
-        depth += (edge[0] == "[") - (edge[0] == "]")
-        # It can be the text of a link.
-        if edge[0] not in "[]" or depth < 0:
-            end = edge.start()
-            break
+    if edge := _EDGE.search(text, start, end):
+        end = edge.start()
     surplus = text.count(")", start, end) - text.count("(", start, end)
     # What is at its end can belong to the text around it.
     while end > start:
@@ -334,7 +384,8 @@ def _description(token: Token) -> str:
 
 
 def _is_visible(text: str) -> bool:
-    return cell_len("".join(text.split())) > 0
+    # One at a time, because rich takes no width for what is behind some of them.
+    return any(cell_len(char) for char in text if not char.isspace())
 
 
 def _shown(text: str) -> Token:
@@ -375,7 +426,9 @@ def _broken(text: Text, width: int) -> Text:
             else:
                 used += size
         lines += line.divide(breaks)
-    return Text("\n").join(lines)
+    broken = Text("\n").join(lines)
+    broken.stylize(_TEXT)
+    return broken
 
 
 def _split(word: str, width: int) -> tuple[list[int], int]:

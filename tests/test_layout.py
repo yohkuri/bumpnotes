@@ -84,6 +84,7 @@ class LayoutTest(unittest.TestCase):
             ("-\u200e--\nOne", "---\nOne"),
             ("<!-- a\nb -->\n\nNotes", "Notes"),
             ("<!-- a -->", "(no text)"),
+            ("<!-- a -->\n  ", "(no text)"),
             ("a\n|b|c|\n|-|-|\n|d|e|", "a\n\nb  c\n────\nd  e"),
         ):
             with self.subTest(text=text):
@@ -144,6 +145,12 @@ class LayoutTest(unittest.TestCase):
             ("日日日日日｡次", "日日日日\n日｡次"),
             ("12345678👩\u200d💻、次", "12345678\n👩\u200d💻、次"),
             ("123456789e\u0301、次", "123456789\ne\u0301、次"),
+            ("12345678日\u0301b", "12345678日\u0301\nb"),
+            ("123456789🇯🇵日本", "123456789\n🇯🇵日本"),
+            ("ああああ「 次", "ああああ\n「 次"),
+            ("12345678〖語〗", "12345678\n〖語〗"),
+            ("12345678日〙次", "12345678\n日〙次"),
+            ("ああああ「 「", "ああああ\n「 「"),
             ("」" * 6, "」」」」」\n」"),
             ("\u200b" * 45 + "12345678901", "\u200b" * 45 + "1234567890\n1"),
             ("<pre>\n    1234567\n</pre>", "<pre>\n    123456\n7\n</pre>"),
@@ -188,6 +195,8 @@ class LayoutTest(unittest.TestCase):
             ),
             ("*a*\n\n[](#b)", "a", []),
             ("![\u200b](a.png)", "image", []),
+            ("![&#8205;a](b.png)", "\u200da", []),
+            ("[a](https://É.example/%zz)", "a", ["https://%C3%89.example/%zz"]),
             ("[![a\u202eb](c.png)](https://d.example)", "ab", ["https://d.example"]),
             ("[![\u200e](a.png)](https://b.example)", "image", ["https://b.example"]),
             ("a![ b ](c.png)d", "a b d", []),
@@ -232,13 +241,27 @@ class LayoutTest(unittest.TestCase):
             ("https://a.example/?b&amp;c;", ["https://a.example/?b&amp;c"]),
             ("-https://a.example/b_", ["https://a.example/b"]),
             ("_https://a.example_", ["https://a.example"]),
-            ("https://a.example/b[]=c]d", ["https://a.example/b%5B%5D=c"]),
+            ("https://a.example/b[]=c]d", ["https://a.example/b%5B%5D=c%5Dd"]),
             ("https://a.example/b<i>", ["https://a.example/b"]),
-            ("ahttps://a.example https:/b \\https://c", []),
+            ("ahttps://a.example https:/b", []),
+            ("\\https://a.example/_b_/", ["https://a.example/_b_/"]),
             ("https://a_b.example https://-a.example", []),
             ("https://、 https://「a.example」 https://\u3000a", []),
-            ("https://é.example/b", ["https://xn--9ca.example/b"]),
-            ("https://aé.b_c.example", ["https://xn--a-bga.b_c.example"]),
+            ("https://É.example/b", ["https://%C3%89.example/b"]),
+            ("https://é_b.example", ["https://%C3%A9_b.example"]),
+            ("https://aé.b_c.example", ["https://a%C3%A9.b_c.example"]),
+            ("https://a\\_b.example", []),
+            ("https://a.example/\u3000_b_", ["https://a.example/%E3%80%80_b"]),
+            ("https://a.example/100%", ["https://a.example/100%"]),
+            ("https://a.b(c):99/d", ["https://a.b(c):99/d"]),
+            (f"https://a.{'b' * 300}/c", [f"https://a.{'b' * 300}/c"] * 4),
+            ("<a id='b' /> https://a.example", ["https://a.example"]),
+            ("</a> https://a.example/_b_/", ["https://a.example/_b_/"]),
+            ("[b: https://a.example]", []),
+            ("b https[https://a.example](https://c.example)", ["https://c.example"]),
+            ("[b [c [d](e) ] ] https://a.example", ["https://a.example"]),
+            ("[b] c] https://a.example", ["https://a.example"]),
+            ("\\[ `[` https://a.example", ["https://a.example"]),
             ("https://a_b.c.example", ["https://a_b.c.example"]),
             (f"https://{'a.' * 10}b_.example", [f"https://{'a.' * 10}b_.example"]),
             ("(https://a.example/(b)))", ["https://a.example/(b)"]),
@@ -251,6 +274,9 @@ class LayoutTest(unittest.TestCase):
             ("https://a.example/b&copy;", "https://a.example/b©"),
             ("ftp://a.example/_b_/", "ftp://a.example/_b_/"),
             ("ahttps://a.example/_b_/", "ahttps://a.example/b/"),
+            ("https://a.example/b](*c*)", "https://a.example/b](*c*)"),
+            ("\\https://a.example/_b_/", "\\https://a.example/_b_/"),
+            ("https://a\\_b.example", "https://a_b.example"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
@@ -301,6 +327,7 @@ class LayoutTest(unittest.TestCase):
             # What rich adds does not make up for what it leaves out.
             ("1. *a*\n\n> > > > 1", 12),
             ("- *a*\n\n> > > > •", 12),
+            ("> 1. *a*\n\n> > > > 1", 12),
             (f"{'> ' * 19}{'*a*\n' * 26000}".strip(), 80),
             (f"*a*\n```rst\n{directives}{' ' * 300}b\n```", 80),
         ):
@@ -336,23 +363,36 @@ class LayoutTest(unittest.TestCase):
                 parts = shown.removesuffix("\n").split("\n\n")[1::2]
                 pairs = zip(parts, texts, strict=True)
                 self.assertEqual([part != text for part, text in pairs], laid_out)
-        # Those in a quote count more than once, and so do long ones.
+        # Those in a quote are drawn again for each one, and are not as wide.
         for text, laid_out in (
-            ("*a*\nb\nc\nd\n", True),
-            ("> *a*\n> b\n> c\n", False),
-            (f"*a* {'b ' * 200}", False),
+            ("*a*\nb\nc\nd\ne\nf\n", True),
+            (f"*a* {'b ' * 400}", True),
+            ("> *a*\n> b\n> c\n", True),
+            ("> > *a*\n> > b\n> > c\n", False),
+            ("- - *a*\n    b\n    c\n", False),
+            (f"> *a* {'b ' * 150}", True),
+            (f"> *a* {'b ' * 200}", False),
+            (f"> *a* {'日' * 200}", False),
+            (f"> > > > *a* {'b' * 60}", False),
+            (f"|*a*|{'b|' * 9}\n|{'-|' * 10}", True),
         ):
             with self.subTest(text=text), mock.patch.object(layout, "LINES", 5):
                 self.assertEqual("\x1b" in self.lay_out(text), laid_out)
         # Nearly each letter has the whole address.
         text = f"[{'*a* b ' * 2000}](https://a.example/{'c' * 2000})"
         self.assertEqual(self.lay_out(text), text)
+        # There is nothing to see of these links but their address.
+        address = f"\n\n[a]: https://a.example/{'c' * 2000}"
+        for text in ("[][a]" * 7000 + address, f"{'> ' * 19}{'[][a]' * 480}{address}"):
+            begin = time.process_time()
+            self.assertEqual(self.lay_out(text), text)
+            self.assertLess(time.process_time() - begin, 2)
 
     def test_does_not_take_long(self):
         begin = time.process_time()
         for repeated in (
             *("*a ", "`a", "[", "- - a\n", "a\n", "|a", "<!--", "&nbsp;", "(", "a("),
-            *("a", "日", "（", "、"),
+            *("a", "日", "（", "、", "（ ", "🇯🇵"),
         ):
             layout.lay_out([("Title", repeated * 5000)], 80)
         layout.lay_out([("Title", f"`{' ' * 50_000}`")], 80)
