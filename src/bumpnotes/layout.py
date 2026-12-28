@@ -1,20 +1,34 @@
 """Lay out Markdown for the terminal, with rich."""
 
-import html
 import io
 import os
 import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from html.entities import html5
 from itertools import chain
 from string import ascii_letters
+from types import SimpleNamespace
 from unicodedata import category
 from urllib.parse import quote
 
-from markdown_it import MarkdownIt
-from markdown_it.rules_block import StateBlock, reference
-from markdown_it.rules_inline import StateInline, autolink, escape, html_inline
+from markdown_it import MarkdownIt, helpers
+from markdown_it.common.utils import unescapeAll
+from markdown_it.rules_block import (
+    StateBlock,
+    blockquote,
+    html_block,
+    reference,
+    table,
+)
+from markdown_it.rules_inline import (
+    StateInline,
+    autolink,
+    escape,
+    html_inline,
+    image,
+)
 from markdown_it.token import Token
 from rich.cells import cell_len, split_graphemes
 from rich.console import Console
@@ -38,9 +52,13 @@ LIMIT = 1_000_000
 # How long the text of one release can be with the addresses that are added. GitHub
 # allows half of that.
 LONGEST = 250_000
-# How many parts of lines rich can make of one release, again for each quote, list and
-# table around. That takes up to three seconds.
-PARTS = 1_000_000
+# How many parts one release can have: those of its Markdown, and then those of the lines
+# that rich makes, again for each quote, list and table around. That takes up to three
+# seconds. An ordinary release has less than 20,000.
+PARTS = 300_000
+# How deep a quote can be in others, or half as deep in lists. The parser goes through
+# all of the lines again for each one.
+DEEPEST = 10
 # Terminals do not take longer ones.
 LONGEST_LINK = 2083
 # How much space a column needs.
@@ -66,8 +84,8 @@ _NOT_FIRST = (
     r",.:;!?)\]}、。，．・：；？！）」』】〕〗〙］｝〉》〜ー々…"
     r"｡､｣”’ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
     # A part of the character in front.
-    r"\u0300-\u036f\u200d\u20d0-\u20f0\u3099\u309a\uff9e\uff9f\ufe00-\ufe0f"
-    r"\U000e0100-\U000e01ef"
+    r"\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u200d\u20d0-\u20ff\u3099\u309a\uff9e\uff9f"
+    r"\ufe00-\ufe0f\ufe20-\ufe2f\U000e0100-\U000e01ef"
 )
 # Those that are also within a word come first.
 _OPENING = r"(\[{“‘"
@@ -75,23 +93,44 @@ _NOT_LAST = rf"{_OPENING}（「『【〔〖〘［｛〈《｢"
 _NARROW = rf"[^\s{_WIDE}{_NOT_LAST}]++"
 _WORD = re.compile(
     rf"[{_NOT_LAST}]*+"
-    rf"(?:{_NARROW}(?:[{_OPENING}]++{_NARROW})*+|[{_FLAG}]{{2}}|[^\s{_NOT_LAST}])"
+    rf"(?:{_NARROW}(?:[{_OPENING}]++(?:{_NARROW}|(?=\s)))*+|[{_FLAG}]{{2}}|[^\s{_NOT_LAST}])"
     rf"[{_NOT_FIRST}]*+|[{_NOT_LAST}]++"
 )
-_BOUND = re.compile(rf"(?=[{_NOT_FIRST}])|(?<=[{_NOT_LAST}])")
-# The start of an address, from behind such as "https" or without it, and what can be its
-# end. In the name of the server, GitHub looks at nothing from a character outside ASCII.
-_SERVER = re.compile(r"://([^\x00-\x7f]|[a-zA-Z0-9](?:\\?[\w.-])*)", re.ASCII)
-_WWW = re.compile(r"(?:(?<=[ \t\r\n*_~(])|\A)(www\.(?:\\?[\w.-])*)", re.ASCII)
+_BOUND = re.compile(
+    rf"(?=[{_NOT_FIRST}])|(?<=[{_NOT_LAST}])|(?<=[{_FLAG}])(?=[{_FLAG}])"
+)
+# The start of an address, from behind such as "https" or without it, the name of the
+# server, and what can be the end. GitHub looks at nothing in the name from a character
+# outside ASCII, and takes the control characters that are no spaces.
+_START = r"(?:(?<=[ \t\r\n*_~(])|\A)(?=www\.)"
+_BEGIN = re.compile(rf"://|{_START}")
+_CONTROL = r"\x01-\x08\x0b\x0e-\x1f\x7f"
+_SERVER = re.compile(
+    rf"[^\x00-\x7f]|[a-zA-Z0-9{_CONTROL}](?:\\?[\w.{_CONTROL}-])*", re.ASCII
+)
 _EDGE = re.compile(r"[ \t\r\n<]")
-# Such as "&amp;".
-_REFERENCE = re.compile(r"&#?\w+;", re.ASCII)
+# Such as "&amp;" or "&#38;".
+_REFERENCE = re.compile(r"&(?:#([0-9]{1,8})|#[xX]([0-9a-fA-F]{1,8})|([a-zA-Z0-9]+));")
+# The address of a link, up to the next space. Without a limit, looking for it again and
+# again would take too long.
+_DESTINATION = re.compile(
+    rf"(?![<)])[^\x00-\x20\x7f]{{1,{LONGEST_LINK}}}+(?![^\x00-\x20\x7f])"
+)
+# Set while the description of an image is read.
+_IMAGE = "image"
+# GitHub takes "<!" as text if there is no word in capital letters behind it.
+_DECLARATION = re.compile(r"<!(?=[a-zA-Z])(?![A-Z]+[ \t\n\r\f\v])")
 # On what comes from the text, and not from rich.
 _TEXT = Style(meta={"text": True})
 _THEME = Theme({"markdown.code": "cyan", "markdown.code_block": "none"})
 
 
 class _Parser(MarkdownIt):
+    def __init__(self, *args, **options) -> None:
+        super().__init__(*args, **options)
+        self.helpers = SimpleNamespace(**vars(helpers))
+        self.helpers.parseLinkDestination = _destination
+
     def normalizeLinkText(self, link: str) -> str:
         # As it is written, without decoding it.
         return link
@@ -149,13 +188,13 @@ class _Table(TableElement):
             # Rich would leave out what is in them.
             yield from (Text(" | ").join(row) for row in cells)
             return
-        for table in super().__rich_console__(console, options):
-            assert isinstance(table, Table)
-            table.show_edge = False
-            for column in table.columns:
+        for drawn in super().__rich_console__(console, options):
+            assert isinstance(drawn, Table)
+            drawn.show_edge = False
+            for column in drawn.columns:
                 # Or a long word would end in an ellipsis.
                 column.overflow = "fold"
-            yield table
+            yield drawn
 
 
 class _Notes(Markdown):
@@ -213,7 +252,7 @@ def _lay_out(text: str, width: int) -> str | None:
         # Some of it comes before the width.
         _environ={},
     )
-    text = _COMMENTS.sub("", text)
+    text = _COMMENTS.sub("", text.removeprefix("\ufeff"))
     tokens = _parser().parse(text if text.strip() else "(no text)")
     tokens = list(_adapt(tokens))
     text = _text(tokens)
@@ -228,7 +267,7 @@ def _lay_out(text: str, width: int) -> str | None:
     shown = "".join(text for text, style in styled if style.meta)
     # Each part of a link has all of its address.
     links = sum(len(style.link or "") for _, style in styled)
-    if Counter(text) - Counter(shown) or links > LIMIT:
+    if Counter("".join(text.split())) - Counter(shown) or links > LIMIT:
         return None
     with console.capture() as capture:
         console.print(Segments(segments), crop=False, end="")
@@ -245,15 +284,33 @@ def _parser() -> MarkdownIt:
     }
     parser = _Parser("commonmark", options)
     parser.block.ruler.at("reference", _reference)
+    # With what each of them can end.
+    for name, rule, others in (
+        ("table", _table, ["paragraph", "reference"]),
+        ("blockquote", _quote, ["paragraph", "reference", "blockquote", "list"]),
+        ("html_block", _html_block, ["paragraph", "reference", "blockquote"]),
+    ):
+        parser.block.ruler.at(name, rule, {"alt": others})
     parser.inline.ruler.at("linkify", _address)
     # Where it stops within a text, to see whether there is something else.
-    stops = f"{parser.inline.terminator_re.pattern}|{_WWW.pattern}"
+    stops = f"{parser.inline.terminator_re.pattern}|{_START}"
     parser.inline.terminator_re = re.compile(stops, re.ASCII)
     parser.inline.ruler.at("autolink", _autolink)
     parser.inline.ruler.at("escape", _escape)
     parser.inline.ruler.at("html_inline", _html)
+    parser.inline.ruler.at("image", _image)
     parser.inline.ruler.push("bracket", _bracket)
     return parser.enable(["table", "strikethrough", "linkify"])
+
+
+def _destination(text: str, start: int, end: int):
+    """Find the address of a link, where GitHub takes brackets that are not closed."""
+    found = helpers.parseLinkDestination(text, start, end)
+    rest = None if found.ok else _DESTINATION.match(text, start, end)
+    # GitHub does not take more of them.
+    if rest and rest[0].count("(") <= 32:
+        found.ok, found.pos, found.str = True, rest.end(), unescapeAll(rest[0])
+    return found
 
 
 def _reference(state: StateBlock, start: int, end: int, silent: bool) -> bool:
@@ -262,27 +319,52 @@ def _reference(state: StateBlock, start: int, end: int, silent: bool) -> bool:
     return not is_footnote and reference(state, start, end, silent)
 
 
+def _table(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Find a table. A short one can have many cells, because its rows are filled up."""
+    found = table(state, start, end, silent)
+    if len(state.tokens) > PARTS:
+        raise ValueError("this is too much to draw")
+    return found
+
+
+def _quote(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Find a quote, and stop before many within each other take too long."""
+    if state.level > DEEPEST and blockquote(state, start, end, True):
+        raise ValueError("this is too deep")
+    return blockquote(state, start, end, silent)
+
+
+def _html_block(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    # At the start of a line, GitHub only looks at the first letter behind "<!".
+    at = state.bMarks[start] + state.tShift[start]
+    is_text = state.src.startswith("<!", at) and state.src[at + 2 : at + 3].islower()
+    return not is_text and html_block(state, start, end, silent)
+
+
 def _address(state: StateInline, silent: bool) -> bool:
     """Make a link of an address in the text, as GitHub does."""
     source = state.src
-    www = _WWW.match(source, state.pos, state.posMax)
-    server = www or _SERVER.match(source, state.pos, state.posMax)
     # If it is silent, it looks for the end of the text of a link, so within brackets.
-    if not server or silent or state.linkLevel:
+    if silent or state.linkLevel or _IMAGE in state.env:
         return False
+    begin = _BEGIN.match(source, state.pos, state.posMax)
+    server = begin and _SERVER.match(source, begin.end(), state.posMax)
+    if not begin or not server:
+        return False
+    www = not begin[0]
     # One more, because it could be a part of another word.
     word = re.search(r"[a-zA-Z]*$", source[max(state.pos - 6, 0) : state.pos])
     scheme = word[0] if word and not www else ""
     if not www and (
         scheme.lower() not in ("http", "https", "ftp")
-        or category(server[1][0]).startswith(("P", "Zs"))
+        or category(server[0][0]).startswith(("P", "Zs"))
     ):
         return False
     # GitHub does not look at the last character of the text.
-    parts = source[server.start(1) : min(server.end(), state.posMax - 1)].split(".")
+    parts = source[server.start() : min(server.end(), state.posMax - 1)].split(".")
     if (www and len(parts) == 1) or (len(parts) <= 11 and "_" in "".join(parts[-2:])):
         return False
-    end = _address_end(source, server.start(1), state.posMax)
+    end = _address_end(source, server.start(), state.posMax)
     text = source[state.pos - len(scheme) : end]
     state.pending = state.pending.removesuffix(scheme)
     link = state.push("link_open", "a", 1)
@@ -298,8 +380,28 @@ def _autolink(state: StateInline, silent: bool) -> bool:
     found = autolink(state, silent)
     if found and not silent:
         link, shown, _ = state.tokens[-3:]
-        shown.content = _REFERENCE.sub(lambda at: html.unescape(at[0]), shown.content)
+        shown.content = _REFERENCE.sub(_character, shown.content)
         link.attrs = {"href": state.md.normalizeLink(shown.content)}
+    return found
+
+
+def _character(reference: re.Match[str]) -> str:
+    """Give what a reference stands for. In Python, some stand for something else."""
+    decimal, hexadecimal, name = reference.groups()
+    if name:
+        return html5.get(f"{name};", reference[0])
+    code = int(decimal) if decimal else int(hexadecimal, 16)
+    is_valid = 0 < code < 0xD800 or 0xDFFF < code <= sys.maxunicode
+    return chr(code) if is_valid else "\ufffd"
+
+
+def _image(state: StateInline, silent: bool) -> bool:
+    # GitHub makes no link of an address in the description of an image either.
+    outside = _IMAGE not in state.env
+    state.env[_IMAGE] = True
+    found = image(state, silent)
+    if outside:
+        del state.env[_IMAGE]
     return found
 
 
@@ -314,6 +416,8 @@ def _bracket(state: StateInline, silent: bool) -> bool:
 
 
 def _html(state: StateInline, silent: bool) -> bool:
+    if _DECLARATION.match(state.src, state.pos, state.posMax):
+        return False
     # GitHub makes a link of an address behind "<a>" as well.
     level = state.linkLevel
     found = html_inline(state, silent)
@@ -418,12 +522,11 @@ def _shown(text: str) -> Token:
 
 
 def _text(tokens: Iterable[Token]) -> str:
-    """Give the text of the tokens, without spaces."""
-    parts = [
+    """Give the text of the tokens."""
+    return "".join(
         token.content if token.children is None else _text(token.children)
         for token in tokens
-    ]
-    return "".join("".join(parts).split())
+    )
 
 
 def _broken(text: Text, width: int) -> Text:

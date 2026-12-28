@@ -86,6 +86,15 @@ class LayoutTest(unittest.TestCase):
             ("<!-- a -->", "(no text)"),
             ("<!-- a -->\n  ", "(no text)"),
             ("a\n|b|c|\n|-|-|\n|d|e|", "a\n\nb  c\n────\nd  e"),
+            ("a\n> b\n<div>\n*c*", "a\n\n▌ b\n\n<div>\n*c*"),
+            ("a\n<div>\n*b*", "a\n\n<div>\n*b*"),
+            ("- a\n> b", " • a\n\n▌ b"),
+            ("<!a *b*>", "<!a b>"),
+            ("a <!b *c*> <!B *c*> <!B*c*>", "a <!b c> <!B *c*> <!Bc>"),
+            ("<!A*b*>", "<!A*b*>"),
+            # The byte order mark is not a part of the text.
+            ("\ufeff# *a*", "a"),
+            ("\ufeff<!-- a -->\n\nb", "b"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
@@ -150,6 +159,8 @@ class LayoutTest(unittest.TestCase):
             # A space is where a line can end, also behind a bracket.
             ("ああああ「 次", "ああああ「\n次"),
             ("a ${{ b.cdef }}", "a ${{\nb.cdef }}"),
+            ("12345678 ${{ x }}", "12345678\n${{ x }}"),
+            ("12345678日\u1ab0\u1dc0\ufe20b", "12345678日\u1ab0\u1dc0\ufe20\nb"),
             ("a ( 1234567890", "a (\n1234567890"),
             ("12345678〖語〗", "12345678\n〖語〗"),
             ("12345678日〙次", "12345678\n日〙次"),
@@ -161,6 +172,9 @@ class LayoutTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text, 10), shown)
+
+        # A flag stays whole, also if what is behind it does not fit.
+        self.assertEqual(self.plain("a ( 🇯🇵、", 3), "a (\n🇯🇵\n、")
 
         # Not even a character fits, or no other one can be the first.
         for text in ("日本", ",,,,"):
@@ -205,6 +219,21 @@ class LayoutTest(unittest.TestCase):
             ("![a ![**b** &amp;](c) d](e)", "a b & d", []),
             ("[a]( https://a.example/b 'c')", "a", ["https://a.example/b"]),
             ("![**a** &amp; `b`\nc](d.png)", "a & b c", []),
+            # An address in a description is not a link, but the next one is.
+            ("![www.a/*b*/&amp;c](d.png)", "www.a/b/&c", []),
+            (
+                "![![a](b) https://a.example/_b_/](c.png) www.d",
+                "a https://a.example/b/ www.d",
+                ["http://www.d"],
+            ),
+            # GitHub takes these although a bracket is not closed.
+            ("[a](https://a.example/b(c 'd')", "a", ["https://a.example/b(c"]),
+            ("[a]\n\n[a]: https://a.example/(b", "a", ["https://a.example/(b"]),
+            ("[a]() [b](<c", "a [b](<c", []),
+            ("[a](https://a.example/(b&amp;c )", "a", ["https://a.example/(b&c"]),
+            ("[a](<b )", "[a](<b )", []),
+            (f"[a]({'(' * 32}b )", "a", []),
+            (f"[a]({'(' * 33}b )", f"[a]({'(' * 33}b )", []),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
@@ -268,6 +297,24 @@ class LayoutTest(unittest.TestCase):
             ("awww.b -www.c \\www.d `www.e` www.f_g.h www.", []),
             ("www.a\\_b.example", []),
             ("https://\u2028a", ["https://%E2%80%A8a"]),
+            ("https://\x0ba.example", ["https://%0Ba.example"]),
+            ("https://\x0ca.example", []),
+            ("www.a\x0b_b.example https://a\x7f_b.example", []),
+            ("\ufeffwww.a/_b_/", ["http://www.a/_b_/"]),
+            ("a <!b www.c>", ["http://www.c%3E"]),
+            ("<https://a/&copycat;&amp1;&b_c;>", ["https://a/&copycat;&amp1;&b_c;"]),
+            ("<https://a/&#00000065;&#X00000041;>", ["https://a/AA"]),
+            (
+                "<https://a/&#000000065;&#x000000041;>",
+                ["https://a/&#000000065;&#x000000041;"],
+            ),
+            ("<https://a/&#128;&#x1;&#xFDD0;>", ["https://a/%C2%80%01%EF%B7%90"]),
+            (
+                "<https://a/&#0;&#xD800;&#xDFFF;&#1114112;>",
+                [f"https://a/{'%EF%BF%BD' * 4}"],
+            ),
+            ("<https://a/&#xD7FF;&#xE000;>", ["https://a/%ED%9F%BF%EE%80%80"]),
+            ("<https://a/&#x10FFFF;>", ["https://a/%F4%8F%BF%BF"]),
             ("<https://a.example/?b&copy=c>", ["https://a.example/?b&copy=c"]),
             ("[www.a](https://b.example) [www.c", ["https://b.example"]),
             ("b https[https://a.example](https://c.example)", ["https://c.example"]),
@@ -355,6 +402,11 @@ class LayoutTest(unittest.TestCase):
         shown = layout.lay_out(blocks, 15)
         self.assertIn("\n> > > > *a*\n", shown)
         self.assertTrue(shown.endswith("\n\x1b[3ma\x1b[0m\n"), shown)
+        # The parser would take too long for many quotes with many lines.
+        self.assertIn("\x1b", self.lay_out(f"{'> ' * 11}*a*"))
+        for text in (f"{'> ' * 12}*a*", f"{'- ' * 6}> *a*"):
+            with self.subTest(text=text):
+                self.assertEqual(self.lay_out(text), text)
         # The table does not need as much.
         self.assertEqual(self.plain("|a|\n|-|\n|b|", 14), "a\n─\nb")
 
@@ -391,8 +443,12 @@ class LayoutTest(unittest.TestCase):
                 self.assertEqual("\x1b" in self.lay_out(text), laid_out)
         with mock.patch.object(layout, "LONGEST", 20):
             self.assertIn("\x1b", self.lay_out("[](https://a.example/b)"))
-            text = "[](https://a.example/bcd)"
-            self.assertEqual(self.lay_out(text), text)
+            for text in ("[](https://a.example/bcd)", f"*a* {'b ' * 10}".strip()):
+                self.assertEqual(self.lay_out(text), text)
+        # These rows are filled up with many cells, which are not drawn.
+        table = f"{'|a' * 256}|\n{'|-' * 256}|\n{'a\n' * 256}".strip()
+        text = f"{table}\n\n{table}"
+        self.assertEqual(self.lay_out(text), text)
         # Nearly each letter has the whole address.
         text = f"[{'*a* b ' * 2000}](https://a.example/{'c' * 2000})"
         self.assertEqual(self.lay_out(text), text)
@@ -418,6 +474,9 @@ class LayoutTest(unittest.TestCase):
             layout.lay_out([("Title", repeated * 5000)], 80)
         layout.lay_out([("Title", f"`{' ' * 50_000}`")], 80)
         layout.lay_out([("Title", "www.a " * 20_000)], 80)
+        layout.lay_out([("Title", f"[{'www._' * 24_000}]")], 80)
+        layout.lay_out([("Title", "[a](b\\(" * 17_000)], 80)
+        layout.lay_out([("Title", f"{'>' * 200}{'a\n' * 60_000}")], 80)
         self.assertLess(time.process_time() - begin, 10)
 
 
