@@ -31,6 +31,7 @@ from markdown_it.rules_inline import (
     image,
 )
 from markdown_it.token import Token
+from pygments.filter import Filter
 from rich.cells import cell_len, split_graphemes
 from rich.console import Console
 from rich.markdown import CodeBlock, Heading, Markdown, Paragraph, TableElement
@@ -184,10 +185,33 @@ class _Heading(Heading):
         yield from super().__rich_console__(console, options)
 
 
+class _Once(Filter):
+    """Stop a lexer that gives some of the code again, such as where it does not end."""
+
+    def filter(self, lexer, stream):
+        left = self.options["length"]
+        for kind, text in stream:
+            left -= len(text)
+            if left < 0:
+                raise ValueError("this is more than the code")
+            yield kind, text
+
+
+class _Code(Syntax):
+    @property
+    def lexer(self):
+        lexer = super().lexer
+        if lexer:
+            # With the end of the last line, which rich adds.
+            lexer.add_filter(_Once(length=len(self.code) + 1))
+        return lexer
+
+
 class _CodeBlock(CodeBlock):
     def __rich_console__(self, console, options):
-        text = str(self.text).removesuffix("\n")
-        code = Syntax(text, self.lexer_name, theme=self.theme, word_wrap=True)
+        # Rich would do the same with the tabs, but only later.
+        text = str(self.text).removesuffix("\n").expandtabs(4)
+        code = _Code(text, self.lexer_name, theme=self.theme, word_wrap=True)
         yield Styled(code, _TEXT)
 
 
@@ -252,24 +276,28 @@ def lay_out(blocks: Sequence[Block], width: int) -> str:
 def _in_time(text: str, width: int, seconds: float) -> tuple[str | None, float]:
     """Give the text as it is shown, or nothing, and how much of the time is left."""
     shown = None
+    is_done = False
+
+    def stop(*_) -> None:
+        if not is_done:
+            raise _TooLong
+
     try:
-        with commands.handled(signal.SIGPROF, _stop):
-            signal.setitimer(signal.ITIMER_PROF, seconds)
+        with commands.handled(signal.SIGPROF, stop):
             try:
+                # Again and again, because what is raised within a callback gets lost.
+                signal.setitimer(signal.ITIMER_PROF, seconds, 0.1)
                 shown = _lay_out(text, width)
             except Exception:
                 # The text can hold anything, and code in it goes to one of many lexers.
                 # Some of them fail when it is nested too deeply.
                 pass
             finally:
+                is_done = True
                 seconds, _ = signal.setitimer(signal.ITIMER_PROF, 0)
     except _TooLong:
         return None, 0
     return shown, seconds
-
-
-def _stop(*_) -> None:
-    raise _TooLong
 
 
 def _lay_out(text: str, width: int) -> str | None:
@@ -348,8 +376,8 @@ def _destination(text: str, start: int, end: int):
 def _is_nested_too_deeply(address: str) -> bool:
     """Tell whether more brackets are open at once than GitHub takes."""
     level = 0
-    for found in _ROUND.findall(address):
-        level += {"(": 1, ")": -1}.get(found, 0)
+    for found in _ROUND.finditer(address):
+        level += {"(": 1, ")": -1}.get(found[0], 0)
         if level > 32:
             return True
     return False

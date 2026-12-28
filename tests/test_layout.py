@@ -11,6 +11,8 @@ from support import ReleasesTest, release
 
 from bumpnotes import layout
 
+SECONDS = layout.SECONDS
+
 
 def title(text):
     return f"\x1b[1;7m{text}\x1b[0m"
@@ -46,8 +48,17 @@ class FetchTest(ReleasesTest):
         self.assertNotIn("\x1b", shown)
 
 
+def burn(seconds):
+    end = time.process_time() + seconds
+    while time.process_time() < end:
+        pass
+
+
 class LayoutTest(unittest.TestCase):
     def setUp(self):
+        # What takes too long has to fail, and not to end early. What does not has to
+        # pass on a slow computer as well.
+        self.enterContext(mock.patch.object(layout, "SECONDS", 60))
         self.enterContext(mock.patch.dict(os.environ))
         # Rich takes over how wide characters are from the second one.
         for name in ("NO_COLOR", "UNICODE_VERSION"):
@@ -89,6 +100,11 @@ class LayoutTest(unittest.TestCase):
             ("a\n|b|c|\n|-|-|\n|d|e|", "a\n\nb  c\n────\nd  e"),
             ("[a]:\nb|c\n-|-\nd|e", "[a]:\n\nb  c\n────\nd  e"),
             ("[a]:\n<div>", "[a]:\n\n<div>"),
+            ("[a]:\n>b", "[a]:\n\n▌ b"),
+            ("- > c\n>b", " • ▌ c\n\n▌ b"),
+            (">b\n-|-\n-|-", "▌ b\n▌ -|-\n▌ -|-"),
+            ("```make\na:\n\tb\tc\n```", "a:\n    b   c"),
+            ("```terraform\na = <<B\nc\nB\n```", "a = <<B\nc\nB"),
             ("a\n> b\n<div>\n*c*", "a\n\n▌ b\n\n<div>\n*c*"),
             ("a\n<div>\n*b*", "a\n\n<div>\n*b*"),
             ("- a\n> b", " • a\n\n▌ b"),
@@ -486,6 +502,10 @@ class LayoutTest(unittest.TestCase):
                 )
                 self.assertLessEqual(max(map(len, shown.split("\n"))), 30)
         self.assertIn("x | x", self.plain(f"{head}\n{'|' + '-|' * 40}", 30))
+        # It is only drawn as a table where each column has enough space.
+        table = "|a|b|\n|-|-|"
+        self.assertEqual(self.plain(table, 9), "a | b")
+        self.assertNotIn("|", self.plain(table, 10))
         deep = "".join(f"{'  ' * level}- a\n" for level in range(12))
         self.assertEqual(self.plain(deep).count("a"), 12)
 
@@ -498,6 +518,8 @@ class LayoutTest(unittest.TestCase):
             ("> > > > *a*", 15),
             ("1234567. *唯*", 10),
             (f"*a* [b](https://a.example/{'c' * 3000})", 80),
+            # The lexer would give the last line twice.
+            ("```terraform\na = <<B\nc\n```", 80),
             # What rich adds does not make up for what it leaves out.
             ("1. *a*\n\n> > > > 1", 12),
             ("- *a*\n\n> > > > •", 12),
@@ -556,6 +578,11 @@ class LayoutTest(unittest.TestCase):
         ):
             with self.subTest(text=text), mock.patch.object(layout, "PARTS", 25):
                 self.assertEqual("\x1b" in self.lay_out(text), laid_out)
+        # Eight of these are a few more than a million characters.
+        words = "word " * 25_000
+        blocks = [("Title", f"*a* {number}\n{words}".strip()) for number in range(9)]
+        shown = layout.lay_out(blocks, 80)
+        self.assertEqual(shown.count("\n*a* "), 2)
         with mock.patch.object(layout, "LONGEST", 20):
             self.assertIn("\x1b", self.lay_out("[](https://a.example/b)"))
             for text in ("[](https://a.example/bcd)", f"*a* {'b ' * 10}".strip()):
@@ -612,12 +639,15 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(self.plain(f"[a](({'b' * 2083} )").startswith("[a]((b"))
 
     def test_stops_when_it_takes_too_long(self):
+        # As docs/design.md says.
+        self.assertEqual(SECONDS, 5)
+        handler = signal.getsignal(signal.SIGPROF)
         # The parser goes through the rest for each of them, and the lexer as well.
         for text in (
             ">#\na\n" * 20_000,
             f"{'[' * 200}{'a\n' * 60_000}",
             f"{'![' * 140}{'a_ ' * 40_000}{'](b)' * 140}",
-            f"```terraform\n{'<<a\n' * 5000}\n```",
+            f"```gherkin\n{' \n' * 20_000}x\n```",
         ):
             text = text.strip()
             with (
@@ -632,14 +662,42 @@ class LayoutTest(unittest.TestCase):
                     shown.endswith(f"\n\n{text}\n\n{title('Title')}\n\n*a*\n")
                 )
             self.assertEqual(self.lay_out("*a*"), "\x1b[3ma\x1b[0m")
-        self.assertEqual(signal.getsignal(signal.SIGPROF), signal.SIG_DFL)
+        self.assertEqual(signal.getsignal(signal.SIGPROF), handler)
         self.assertEqual(signal.getitimer(signal.ITIMER_PROF), (0, 0))
+
+    def test_stops_what_catches_the_first_time(self):
+        class Slow:
+            def __del__(self):
+                # What is raised in here gets lost.
+                burn(0.3)
+
+        def lose(*_):
+            Slow()
+            burn(3)
+            return "shown"
+
+        def catch(*_):
+            try:
+                burn(3)
+            except Exception:
+                pass
+            return "shown"
+
+        for slow in (lose, catch):
+            with (
+                self.subTest(slow=slow.__name__),
+                mock.patch.object(layout, "SECONDS", 0.2),
+                mock.patch.object(layout, "_lay_out", side_effect=slow),
+                mock.patch("sys.unraisablehook"),
+            ):
+                begin = time.process_time()
+                self.assertEqual(self.lay_out("*a*"), "*a*")
+                self.assertLess(time.process_time() - begin, 2)
+                self.assertEqual(signal.getitimer(signal.ITIMER_PROF), (0, 0))
 
     def test_counts_the_time_of_what_fails(self):
         def fail(*_):
-            end = time.process_time() + 0.1
-            while time.process_time() < end:
-                pass
+            burn(0.1)
             raise ValueError
 
         blocks = [("Title", str(number)) for number in range(20)]

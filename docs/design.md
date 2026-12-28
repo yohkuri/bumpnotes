@@ -305,8 +305,9 @@ the parsed text instead:
   characters from that version.
 - `rich` leaves out what has no space left, such as in many lists within each
   other. If any character of a release is missing in what it gives, or if it
-  fails, that release is shown as its Markdown. A table with too many columns is
-  shown as its rows.
+  fails, that release is shown as its Markdown. So is one with code of which the
+  library for the colors gives a part twice, such as where a text in it does not
+  end. A table with too many columns is shown as its rows.
 - What is laid out can have a million characters together, with the addresses of
   the links in each of their lines. After that, releases are shown as their
   Markdown. So is one that gets twice as long as GitHub allows with the addresses
@@ -321,6 +322,8 @@ the parsed text instead:
   of it again and again. Ordinary text of a million characters takes one or two
   seconds, but on a slow computer, this can also happen at the end of a very
   long text.
+  Until then, a text that is made for that can take some hundred megabytes of
+  memory.
 - `fetch` on its own opens `less` as `browse` does, but only for what `less`
   cannot show at once.
 
