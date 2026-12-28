@@ -126,8 +126,8 @@ class CommandTest(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
 
-    def wait(self, done):
-        end = time.monotonic() + 10
+    def wait(self, done, seconds=10):
+        end = time.monotonic() + seconds
         while not done():
             self.assertLess(time.monotonic(), end)
             time.sleep(0.02)

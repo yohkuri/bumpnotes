@@ -3,6 +3,7 @@
 import io
 import os
 import re
+import signal
 import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
@@ -41,6 +42,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
+from bumpnotes import commands
 from bumpnotes.display import Block, clean
 
 # Longer lines are hard to read.
@@ -49,6 +51,9 @@ WIDEST = 100
 # How many characters to lay out, and to make of them. That takes about a second for
 # ordinary text.
 LIMIT = 1_000_000
+# How long that can take, of the time of the processor. Some text makes the parser or the
+# coloring of code go through all of it again and again, which only the time can tell.
+SECONDS = 5
 # How long the text of one release can be with the addresses that are added. GitHub
 # allows half of that.
 LONGEST = 250_000
@@ -93,7 +98,8 @@ _NOT_LAST = rf"{_OPENING}（「『【〔〖〘［｛〈《｢"
 _NARROW = rf"[^\s{_WIDE}{_NOT_LAST}]++"
 _WORD = re.compile(
     rf"[{_NOT_LAST}]*+"
-    rf"(?:{_NARROW}(?:[{_OPENING}]++(?:{_NARROW}|(?=\s)))*+|[{_FLAG}]{{2}}|[^\s{_NOT_LAST}])"
+    rf"(?:{_NARROW}(?:[{_OPENING}]++(?:{_NARROW}|(?=\s|\Z)))*+"
+    rf"|[{_FLAG}]{{2}}|[^\s{_NOT_LAST}])"
     rf"[{_NOT_FIRST}]*+|[{_NOT_LAST}]++"
 )
 _BOUND = re.compile(
@@ -111,11 +117,15 @@ _SERVER = re.compile(
 _EDGE = re.compile(r"[ \t\r\n<]")
 # Such as "&amp;" or "&#38;".
 _REFERENCE = re.compile(r"&(?:#([0-9]{1,8})|#[xX]([0-9a-fA-F]{1,8})|([a-zA-Z0-9]+));")
+# What GitHub does not take in one, other than what is too high.
+_NO_CHARACTERS = {*range(0xD800, 0xE000), 0xFFFE, 0xFFFF}
 # The address of a link, up to the next space. Without a limit, looking for it again and
 # again would take too long.
 _DESTINATION = re.compile(
     rf"(?![<)])[^\x00-\x20\x7f]{{1,{LONGEST_LINK}}}+(?![^\x00-\x20\x7f])"
 )
+# With what is behind a backslash, which is no bracket.
+_ROUND = re.compile(r"\\.|[()]")
 # Set while the description of an image is read.
 _IMAGE = "image"
 # GitHub takes "<!" as text if there is no word in capital letters behind it.
@@ -123,6 +133,10 @@ _DECLARATION = re.compile(r"<!(?=[a-zA-Z])(?![A-Z]+[ \t\n\r\f\v])")
 # On what comes from the text, and not from rich.
 _TEXT = Style(meta={"text": True})
 _THEME = Theme({"markdown.code": "cyan", "markdown.code_block": "none"})
+
+
+class _TooLong(BaseException):
+    """Not one that a library would catch."""
 
 
 class _Parser(MarkdownIt):
@@ -215,6 +229,7 @@ class _Notes(Markdown):
 def lay_out(blocks: Sequence[Block], width: int) -> str:
     """Give the text of the blocks. What cannot be laid out stays as it is."""
     left = LIMIT
+    seconds = float(SECONDS)
     # Several updates can come from one release.
     laid_out = {}
     parts = []
@@ -224,19 +239,37 @@ def lay_out(blocks: Sequence[Block], width: int) -> str:
         parts.append(f"\x1b[1;7m{title}\x1b[0m{end}{rest}")
         if not text:
             continue
-        if text not in laid_out and len(text) <= left:
-            try:
-                laid_out[text] = _lay_out(text, min(width, WIDEST))
-            except Exception:
-                # The text can hold anything, and code in it goes to one of many lexers.
-                # Some of them fail when it is nested too deeply.
-                laid_out[text] = None
+        if text not in laid_out and len(text) <= left and seconds:
+            laid_out[text], seconds = _in_time(text, min(width, WIDEST), seconds)
         shown = laid_out.get(text)
         if shown is None or len(shown) > left:
             shown = clean(text)
         left -= len(shown)
         parts.append(shown)
     return "\n\n".join(parts) + "\n"
+
+
+def _in_time(text: str, width: int, seconds: float) -> tuple[str | None, float]:
+    """Give the text as it is shown, or nothing, and how much of the time is left."""
+    shown = None
+    try:
+        with commands.handled(signal.SIGPROF, _stop):
+            signal.setitimer(signal.ITIMER_PROF, seconds)
+            try:
+                shown = _lay_out(text, width)
+            except Exception:
+                # The text can hold anything, and code in it goes to one of many lexers.
+                # Some of them fail when it is nested too deeply.
+                pass
+            finally:
+                seconds, _ = signal.setitimer(signal.ITIMER_PROF, 0)
+    except _TooLong:
+        return None, 0
+    return shown, seconds
+
+
+def _stop(*_) -> None:
+    raise _TooLong
 
 
 def _lay_out(text: str, width: int) -> str | None:
@@ -307,10 +340,19 @@ def _destination(text: str, start: int, end: int):
     """Find the address of a link, where GitHub takes brackets that are not closed."""
     found = helpers.parseLinkDestination(text, start, end)
     rest = None if found.ok else _DESTINATION.match(text, start, end)
-    # GitHub does not take more of them.
-    if rest and rest[0].count("(") <= 32:
+    if rest and not _is_nested_too_deeply(rest[0]):
         found.ok, found.pos, found.str = True, rest.end(), unescapeAll(rest[0])
     return found
+
+
+def _is_nested_too_deeply(address: str) -> bool:
+    """Tell whether more brackets are open at once than GitHub takes."""
+    level = 0
+    for found in _ROUND.findall(address):
+        level += {"(": 1, ")": -1}.get(found, 0)
+        if level > 32:
+            return True
+    return False
 
 
 def _reference(state: StateBlock, start: int, end: int, silent: bool) -> bool:
@@ -329,7 +371,8 @@ def _table(state: StateBlock, start: int, end: int, silent: bool) -> bool:
 
 def _quote(state: StateBlock, start: int, end: int, silent: bool) -> bool:
     """Find a quote, and stop before many within each other take too long."""
-    if state.level > DEEPEST and blockquote(state, start, end, True):
+    # If it is silent, it only looks for the end of what is in front.
+    if not silent and state.level > DEEPEST and blockquote(state, start, end, True):
         raise ValueError("this is too deep")
     return blockquote(state, start, end, silent)
 
@@ -391,7 +434,7 @@ def _character(reference: re.Match[str]) -> str:
     if name:
         return html5.get(f"{name};", reference[0])
     code = int(decimal) if decimal else int(hexadecimal, 16)
-    is_valid = 0 < code < 0xD800 or 0xDFFF < code <= sys.maxunicode
+    is_valid = 0 < code <= sys.maxunicode and code not in _NO_CHARACTERS
     return chr(code) if is_valid else "\ufffd"
 
 

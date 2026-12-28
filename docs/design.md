@@ -311,12 +311,16 @@ the parsed text instead:
   the links in each of their lines. After that, releases are shown as their
   Markdown. So is one that gets twice as long as GitHub allows with the addresses
   that are added to it, one with more than about ten quotes within each other,
-  or one that `rich` takes too long to draw, such as in narrow columns or with
-  many cells in a table. How long that takes cannot be told from the text, so
-  that `bumpnotes` counts what the parser and `rich` make, and stops. It stops far
-  above what an ordinary release needs. Ordinary text of a million characters
-  takes one or two seconds. The longest release that GitHub allows takes up to
-  about three, whatever is in it.
+  or one that `rich` makes too much of, such as in narrow columns or with many
+  cells in a table. How much that is cannot be told from the text, so that
+  `bumpnotes` counts what the parser and `rich` make, and stops. It stops far above
+  what an ordinary release needs.
+- Laying out stops after five seconds of processor time, for all releases
+  together. The one that it was at, and those after it, are shown as their
+  Markdown. Some text makes the parser, or the coloring of code, go through all
+  of it again and again. Ordinary text of a million characters takes one or two
+  seconds, but on a slow computer, this can also happen at the end of a very
+  long text.
 - `fetch` on its own opens `less` as `browse` does, but only for what `less`
   cannot show at once.
 

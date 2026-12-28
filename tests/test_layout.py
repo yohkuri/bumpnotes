@@ -2,6 +2,7 @@
 
 import os
 import re
+import signal
 import time
 import unittest
 from unittest import mock
@@ -86,6 +87,8 @@ class LayoutTest(unittest.TestCase):
             ("<!-- a -->", "(no text)"),
             ("<!-- a -->\n  ", "(no text)"),
             ("a\n|b|c|\n|-|-|\n|d|e|", "a\n\nb  c\n────\nd  e"),
+            ("[a]:\nb|c\n-|-\nd|e", "[a]:\n\nb  c\n────\nd  e"),
+            ("[a]:\n<div>", "[a]:\n\n<div>"),
             ("a\n> b\n<div>\n*c*", "a\n\n▌ b\n\n<div>\n*c*"),
             ("a\n<div>\n*b*", "a\n\n<div>\n*b*"),
             ("- a\n> b", " • a\n\n▌ b"),
@@ -187,6 +190,8 @@ class LayoutTest(unittest.TestCase):
             ("12345678 ${{ x }}", "12345678\n${{ x }}"),
             ("12345678日\u1ab0\u1dc0\ufe20b", "12345678日\u1ab0\u1dc0\ufe20\nb"),
             ("a ( 1234567890", "a (\n1234567890"),
+            ("a bcdef ${{", "a bcdef\n${{"),
+            ("ab cdefghi(\nj", "ab\ncdefghi(\nj"),
             ("12345678〖語〗", "12345678\n〖語〗"),
             ("12345678日〙次", "12345678\n日〙次"),
             ("」" * 6, "」」」」」\n」"),
@@ -263,6 +268,9 @@ class LayoutTest(unittest.TestCase):
             ("[a](<b )", "[a](<b )", []),
             (f"[a]({'(' * 32}b )", "a", []),
             (f"[a]({'(' * 33}b )", f"[a]({'(' * 33}b )", []),
+            (f"[a]({'(b)' * 33}(c )", "a", []),
+            (f"[a]({'\\(' * 33}(c )", "a", []),
+            (f"[a]({'(b)' * 9}{'(' * 33}c )", f"[a]({'(b)' * 9}{'(' * 33}c )", []),
             (
                 "[a](https://xn--_-7e0j@xn--_-7e0j.example/%F4%80%80%A4/$b)",
                 "a",
@@ -417,6 +425,8 @@ class LayoutTest(unittest.TestCase):
             ),
             ("<https://a/&#xD7FF;&#xE000;>", ["https://a/%ED%9F%BF%EE%80%80"]),
             ("<https://a/&#x10FFFF;>", ["https://a/%F4%8F%BF%BF"]),
+            ("<https://a/&#xFFFD;&#x10000;>", ["https://a/%EF%BF%BD%F0%90%80%80"]),
+            ("<https://a/&#xFFFE;&#65535;>", [f"https://a/{'%EF%BF%BD' * 2}"]),
             ("<https://a.example/?b&copy=c>", ["https://a.example/?b&copy=c"]),
             ("[www.a](https://b.example) [www.c", ["https://b.example"]),
             ("b https[https://a.example](https://c.example)", ["https://c.example"]),
@@ -509,6 +519,9 @@ class LayoutTest(unittest.TestCase):
         for text in (f"{'> ' * 12}*a*", f"{'- ' * 6}> *a*"):
             with self.subTest(text=text):
                 self.assertEqual(self.lay_out(text), text)
+        # This one is not in the list.
+        items = "".join(f"{'  ' * level}- a\n" for level in range(6))
+        self.assertTrue(self.plain(f"{items}> *b*").endswith("a\n\n▌ b"))
         # The table does not need as much.
         self.assertEqual(self.plain("|a|\n|-|\n|b|", 14), "a\n─\nb")
 
@@ -547,6 +560,9 @@ class LayoutTest(unittest.TestCase):
             self.assertIn("\x1b", self.lay_out("[](https://a.example/b)"))
             for text in ("[](https://a.example/bcd)", f"*a* {'b ' * 10}".strip()):
                 self.assertEqual(self.lay_out(text), text)
+        # This one gets longer than that with the addresses.
+        text = f"*a*\n\n{'[][b]\n' * 4200}\n[b]: https://a.example/{'c' * 42}"
+        self.assertEqual(self.lay_out(text), text)
         # These rows are filled up with many cells, which are not drawn.
         table = f"{'|a' * 256}|\n{'|-' * 256}|\n{'a\n' * 256}".strip()
         text = f"{table}\n\n{table}"
@@ -577,11 +593,62 @@ class LayoutTest(unittest.TestCase):
             ([f"*a* {number}\n\n{item * 2000}" for number in range(4)], 80),
             ([f"*a*\n\n{cells}{'|-' * 30}|\n{cells * 500}"], 80),
             ([f"{'- ' * 10}*a* {'word ' * 3000}"], 40),
+            ([f"*a*\n\n{'- - - - b\n' * 12_000}"], 80),
+            # With the addresses, it is nearly twice as long.
+            ([f"*a*\n\n{'[][b]\n' * 4100}\n[b]: https://a.example/{'c' * 42}"], 80),
         ):
             with self.subTest(text=texts[0][:20]):
                 shown = layout.lay_out([("Title", text) for text in texts], width)
                 self.assertEqual(shown.count("\x1b[3ma\x1b[0m"), len(texts))
                 self.assertNotIn("*a*", shown)
+
+    def test_takes_links_up_to_a_limit(self):
+        address = "https://a.example/".ljust(2083, "b")
+        self.assertEqual(self.links(f"[a]({address})"), [address])
+        text = f"*a* [a]({address}b)"
+        self.assertEqual(self.lay_out(text), text)
+        # So does one with a bracket that is not closed.
+        self.assertEqual(self.plain(f"[a](({'b' * 2082} )"), "a")
+        self.assertTrue(self.plain(f"[a](({'b' * 2083} )").startswith("[a]((b"))
+
+    def test_stops_when_it_takes_too_long(self):
+        # The parser goes through the rest for each of them, and the lexer as well.
+        for text in (
+            ">#\na\n" * 20_000,
+            f"{'[' * 200}{'a\n' * 60_000}",
+            f"{'![' * 140}{'a_ ' * 40_000}{'](b)' * 140}",
+            f"```terraform\n{'<<a\n' * 5000}\n```",
+        ):
+            text = text.strip()
+            with (
+                self.subTest(text=text[:20]),
+                mock.patch.object(layout, "SECONDS", 0.2),
+            ):
+                begin = time.process_time()
+                shown = layout.lay_out([("Title", text), ("Title", "*a*")], 80)
+                self.assertLess(time.process_time() - begin, 2)
+                # There is no time left for the next one either.
+                self.assertTrue(
+                    shown.endswith(f"\n\n{text}\n\n{title('Title')}\n\n*a*\n")
+                )
+            self.assertEqual(self.lay_out("*a*"), "\x1b[3ma\x1b[0m")
+        self.assertEqual(signal.getsignal(signal.SIGPROF), signal.SIG_DFL)
+        self.assertEqual(signal.getitimer(signal.ITIMER_PROF), (0, 0))
+
+    def test_counts_the_time_of_what_fails(self):
+        def fail(*_):
+            end = time.process_time() + 0.1
+            while time.process_time() < end:
+                pass
+            raise ValueError
+
+        blocks = [("Title", str(number)) for number in range(20)]
+        with (
+            mock.patch.object(layout, "SECONDS", 0.25),
+            mock.patch.object(layout, "_lay_out", side_effect=fail) as called,
+        ):
+            layout.lay_out(blocks, 80)
+        self.assertLess(called.call_count, 5)
 
     def test_does_not_take_long(self):
         begin = time.process_time()

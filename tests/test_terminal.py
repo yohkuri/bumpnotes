@@ -16,6 +16,8 @@ from typing import NamedTuple
 
 from support import COMMAND, OpenedTest, release
 
+from bumpnotes import cli
+
 FZF = shutil.which("fzf")
 UP, ENTER, CTRL_C, CTRL_O, ESCAPE = "\x1b[A", "\r", "\x03", "\x0f", "\x1b"
 
@@ -271,13 +273,13 @@ class BrowseTest(TerminalTest):
 
     def test_leaves_nothing_behind_on_a_closed_terminal(self):
         # Longer than the test waits for everything to end.
-        self.shell_command("open", "exec /bin/sleep 30")
+        self.shell_command("open", "exec /bin/sleep 60")
         fetch = "-m bumpnotes fetch 2"
         # The preview is the first one that fetches.
         for key, awaited, count in (
             ("", fetch, 1),
             (ENTER, fetch, 2),
-            (CTRL_O, "/bin/sleep 30", 1),
+            (CTRL_O, "/bin/sleep 60", 1),
         ):
             with self.subTest(key=key), self.hold() as hold:
                 self.clear_cache()
@@ -319,7 +321,8 @@ class BrowseTest(TerminalTest):
                 if not process.state.startswith("Z")
             )
 
-        self.wait(ended)
+        # What opens the browser is given up first.
+        self.wait(ended, cli.OPEN_TIMEOUT + 10)
 
     def expect_commands(self, text, count):
         """Wait until this many were started that have this in their command."""
