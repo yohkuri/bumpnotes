@@ -604,6 +604,24 @@ class FetchTest(ReleasesTest):
         self.publish("gh: offline")
         self.assertTrue(self.outcome(status=1).startswith("failed: gh: offline  "))
 
+    def test_leaves_nothing_more_when_the_cache_cannot_be_written(self):
+        path = self.fetch_into_cache()
+        path.unlink()
+        # Nothing can take its place.
+        path.mkdir()
+        (path / "file").touch()
+        self.fetch(1)
+        left = sorted(path.parent.iterdir())
+        self.fetch(1)
+        self.assertEqual(sorted(path.parent.iterdir()), left)
+        # Without a file from before, there is nothing to empty either.
+        (path / "file").unlink()
+        path.rmdir()
+        path.with_suffix(".tmp").unlink()
+        path.with_suffix(".tmp").mkdir()
+        self.fetch(1)
+        self.assertFalse(path.exists())
+
     def test_empties_old_notes_that_it_cannot_delete(self):
         path = self.fetch_into_cache()
         self.age_cache(days=2)
@@ -710,30 +728,13 @@ class FetchTest(ReleasesTest):
         self.fetch(1)
         self.assertEqual(len(self.calls()), 3)
 
-    def test_leaves_the_paging_to_bat(self):
+    def test_lays_out_the_text_only_on_a_terminal(self):
         self.update("formula:tool", "1", "2")
-        self.publish([release("2", "a\x1b[31mb"), release("1")])
-        shown = self.fake_bat()
-        self.fetch_on_terminal()
-        options, _, text = shown.read_text(encoding="utf-8").partition("\n")
-        self.assertEqual(options, "--language=markdown --style=plain --line-range=1:")
-        self.assertTrue(text.startswith("━━ 1 "), text)
-        self.assertTrue(text.endswith("\nab\n"), text)
-        # Ctrl-C reaches both, and is for the pager.
-        self.shell_command("bat", "kill -INT $PPID; /bin/sleep 0.1")
-        self.fetch_on_terminal()
-        self.shell_command("bat", "kill -INT $$")
-        self.assertNotIn("ab", self.fetch_on_terminal(status=130))
-        self.shell_command("bat", "kill $$")
-        self.assertIn("ab", self.fetch_on_terminal())
-        # Without it, no other pager takes its place.
-        (self.bin / "bat").rename(self.bin / "less")
-        self.fetch_on_terminal()
-        (self.bin / "less").rename(self.bin / "bat")
-        # Not into a pipe.
-        shown.unlink()
-        self.assertIn("\nab\n", self.fetch(1).stdout)
-        self.assertFalse(shown.exists())
+        self.publish([release("2", "**a**\x1b[31mb"), release("1")])
+        shown = self.fetch_on_terminal()
+        self.assertIn("\x1b[1ma\x1b[0mb", shown)
+        self.assertNotIn("**", shown)
+        self.assertIn("\n**a**b\n", self.fetch(1).stdout)
 
     def test_stops_quietly_when_nobody_reads_on(self):
         self.update("formula:tool", "1", "2")

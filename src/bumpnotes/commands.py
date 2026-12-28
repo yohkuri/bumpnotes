@@ -27,11 +27,6 @@ def run(
     )
 
 
-def interactive(command: Sequence[str], text: str) -> int:
-    with leave_interrupts():
-        return subprocess.run(command, input=text, encoding="utf-8").returncode
-
-
 def attend(process: subprocess.Popen[str], text: str, look: Callable[[], None]) -> None:
     """Give the text to the process, and wait until it has ended.
 

@@ -8,6 +8,7 @@ import os
 import pty
 import shlex
 import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -16,7 +17,7 @@ from unittest import mock
 
 from support import OpenedTest, release
 
-from bumpnotes import cli, commands, display, sources, updates
+from bumpnotes import cli, commands, display, picker, sources
 
 # Runs the commands that it is given for the row next to the prompt, as fzf does,
 # from a directory with a module that nothing should import.
@@ -88,11 +89,13 @@ given = dict(
 """
 
 WAITED = """
-import os, signal, time
+import os, signal, subprocess, time
 from pathlib import Path
 
 told = []
 signal.signal(signal.SIGHUP, lambda *_: told.append(True))
+# It shares the process group, but is not for browse to end.
+other = subprocess.Popen(["/bin/sleep", "30"])
 parent = os.getppid()
 os.kill(parent, signal.SIGINT)
 os.kill(parent, signal.SIGHUP)
@@ -101,7 +104,10 @@ while not told and time.monotonic() < end:
     time.sleep(0.01)
 # Long enough to be told again.
 time.sleep(1.5)
-(Path({temp!r}) / "waited").write_text(f"{{len(told)}} {{os.getppid() == parent}}")
+ended = other.poll()
+other.kill()
+result = f"{{len(told)}} {{os.getppid() == parent}} {{ended}}"
+(Path({temp!r}) / "waited").write_text(result)
 """
 
 FETCHING = "fetching ...\n\x1b[2J"
@@ -112,7 +118,6 @@ class BrowseTest(OpenedTest):
     def setUp(self):
         super().setUp()
         self.python_command("fzf", FZF)
-        self.shell_command("bat", "/bin/cat")
         # Or less warns about it, and waits for a key.
         self.env["TERM"] = "xterm"
 
@@ -150,7 +155,7 @@ class BrowseTest(OpenedTest):
     def test_shows_the_notes_and_opens_them(self):
         self.publish_notes()
         seen = self.browse()
-        self.assertIn("━━ 1  formula:tool  1 → 2\n", seen["preview"])
+        self.assertIn("━━ 1  formula:tool  1 → 2\x1b[0m\n", seen["preview"])
         self.assertIn("\nNotes\n", seen["preview"])
         self.assertEqual(seen["ctrl-o"], ["transform", f"change-header:{KEYS}\n"])
         self.assertEqual(self.opened(), ["https://github.example/2"])
@@ -195,38 +200,36 @@ class BrowseTest(OpenedTest):
         self.env["FZF_DEFAULT_OPTS"] = "--color=dark"
         self.assertEqual(self.browse()["settings"], "--color=dark")
 
-    def test_passes_only_the_looks_to_bat_and_less(self):
-        config = self.temp / "batrc"
-        config.write_text('--theme="A B"\n--theme-dark C\n--version\n')
+    def test_passes_only_some_settings_to_less(self):
+        also_kept = {
+            "LESSKEY": "keys",
+            "LESSHISTFILE": "-",
+            "LESSSECURE": "1",
+            "LESSSECURE_ALLOW": "edit",
+        }
         given = {
-            "BAT_CONFIG_PATH": str(config),
-            "BAT_THEME_DARK": "D",
-            "BAT_CACHE_PATH": "cache",
-            "BAT_WIDTH": "10",
             "LESS": "-R --mouse -S --wheel-lines=2 +q",
             "LESSOPEN": "|echo",
-        }
+            "LESSANSIENDCHARS": "K",
+            "LESSCHARSET": "ascii",
+        } | also_kept
         kept = {
-            "BAT_THEME_DARK": "D",
-            "BAT_CACHE_PATH": "cache",
             "LESS": "--mouse --wheel-lines=2",
-            "LESSOPEN": "",
-            "LESSCLOSE": "",
-        }
-        self.publish_notes()
-        self.shell_command("bat", f"/usr/bin/env > {self.shell_path('env')}")
-        # With these, bat does not read its file.
-        options = {"BAT_OPTS": "--theme-light=E --paging=never"}
-        for more, theme in (
-            ({}, {"BAT_THEME": "A B"}),
-            (options, {"BAT_THEME_LIGHT": "E"}),
+            "LESSCHARSET": "utf-8",
+        } | also_kept
+        script = f"/usr/bin/env > {self.shell_path('env')}"
+        with (
+            mock.patch.dict(os.environ, given, clear=True),
+            self.pager("/bin/sh", "-c", script),
         ):
-            with self.subTest(more=more), mock.patch.dict(self.env, given | more):
-                self.browse()
-                lines = (self.temp / "env").read_text().splitlines()
-                env = dict(line.split("=", 1) for line in lines if "=" in line)
-                looks = {k: v for k, v in env.items() if k.startswith(("BAT", "LESS"))}
-                self.assertEqual(looks, kept | theme)
+            display._page("Notes\n", always=True)
+        self.assertEqual(self.given_environment("LESS"), kept)
+
+    def given_environment(self, prefix):
+        """Give what a command has written of its environment."""
+        lines = (self.temp / "env").read_text().splitlines()
+        env = dict(line.split("=", 1) for line in lines if "=" in line)
+        return {name: value for name, value in env.items() if name.startswith(prefix)}
 
     def test_takes_over_the_mouse_in_less(self):
         for given, kept in (
@@ -255,7 +258,7 @@ class BrowseTest(OpenedTest):
                 self.subTest(given=given),
                 mock.patch.dict(os.environ, {"LESS": given}),
             ):
-                self.assertEqual(display._picker_environment()["LESS"], kept)
+                self.assertEqual(display._less_environment()["LESS"], kept)
 
     def test_refuses_numbers_from_another_history(self):
         self.update("formula:one", "1", "2")
@@ -270,16 +273,11 @@ class BrowseTest(OpenedTest):
 
     def test_pages_only_the_full_text(self):
         self.publish_notes()
-        # Both show what bat prints.
-        self.shell_command("bat", 'echo "$@"')
         seen = self.browse()
         self.assertEqual(seen["enter"], ["execute", 0, "+refresh-preview"])
-        options = (
-            "--language=markdown --style=plain --no-config --paging=never"
-            " --color=always\n"
-        )
-        self.assertEqual(seen["preview"], FETCHING + options)
-        self.assertIn(options.strip(), seen["page"])
+        self.assertTrue(seen["preview"].startswith(FETCHING), seen["preview"])
+        self.assertTrue(seen["preview"].endswith("\nNotes\n"), seen["preview"])
+        self.assertIn("Notes", seen["page"])
         self.assertIn("(END)", seen["page"])
 
     def test_ends_the_pager_when_the_terminal_closes(self):
@@ -301,7 +299,7 @@ class BrowseTest(OpenedTest):
             closing = pool.submit(close)
             start = time.monotonic()
             with self.assertRaises(OSError):
-                display._page("Notes\n", dict(os.environ))
+                display._page("Notes\n", always=True)
             self.assertLess(time.monotonic() - start, 10)
             # It was not for another reason.
             closing.result()
@@ -314,15 +312,16 @@ class BrowseTest(OpenedTest):
         # More than fits into a pipe.
         text = "".join(f"{number}\n" for number in range(50_000))
         with self.pager("/bin/sh", "-c", script):
-            self.assertEqual(display._page(text, dict(os.environ)), 5)
+            self.assertEqual(display._page(text, always=True), 5)
         self.assertEqual((self.temp / "page").read_text(), text)
 
     def test_leaves_interrupts_only_to_the_command(self):
         before = signal.getsignal(signal.SIGINT)
         # It would not end if it had been started with the signal ignored.
         script = "kill -INT $PPID; kill -INT $$; exit 3"
-        status = commands.interactive(["/bin/sh", "-c", script], "")
-        self.assertEqual(status, -signal.SIGINT)
+        with commands.leave_interrupts():
+            result = subprocess.run(["/bin/sh", "-c", script])
+        self.assertEqual(result.returncode, -signal.SIGINT)
         self.assertIs(signal.getsignal(signal.SIGINT), before)
 
     @contextlib.contextmanager
@@ -337,22 +336,49 @@ class BrowseTest(OpenedTest):
         ):
             yield outer
 
-    def test_shows_the_preview_without_bat(self):
-        self.publish_notes()
-        # Into a pipe, bat has no part in this.
-        notes = self.fetch(1).stdout
-        position = updates.position(updates.read_runs(self.state))
-        self.env["BUMPNOTES_IN_PICKER"] = position
-        for script in ("#!/bin/sh\nexit 1\n", "#!/nothing\n", "#!/bin/sh\nkill $$\n"):
-            with self.subTest(script=script):
-                self.command("bat", script)
-                self.assertEqual(self.fetch(1).stdout, notes)
-
     def test_waits_until_fzf_has_ended(self):
         self.update("formula:tool", "1", "2")
         self.python_command("fzf", WAITED)
         self.bumpnotes("browse", start_new_session=True)
-        self.assertEqual((self.temp / "waited").read_text(), "1 True")
+        self.assertEqual((self.temp / "waited").read_text(), "1 True None")
+
+    def test_tells_fzf_only_while_it_runs(self):
+        told = []
+
+        class Fzf(contextlib.nullcontext):
+            returncode = None
+
+            def __init__(self, *_, **__):
+                super().__init__(self)
+                os.kill(os.getpid(), signal.SIGHUP)
+
+            def communicate(self, *_, **__):
+                self.returncode = 0
+                os.kill(os.getpid(), signal.SIGHUP)
+
+            def send_signal(self, number):
+                told.append((number, self.returncode))
+
+        with (
+            # Without this, it would end the tests.
+            commands.handled(signal.SIGHUP, lambda *_: told.append("missed")),
+            mock.patch.object(subprocess, "Popen", Fzf),
+        ):
+            self.assertEqual(picker.browse(["1\ttool"], "position"), 0)
+        self.assertEqual(told, [(signal.SIGHUP, None)])
+
+    def test_runs_a_python_whose_path_looks_like_a_field(self):
+        python = self.temp / "{1} {}" / "python"
+        python.parent.mkdir()
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
+        self.publish_notes()
+        script = (
+            f"import sys; sys.executable = {str(python)!r}\n"
+            "from bumpnotes.cli import main; sys.exit(main())"
+        )
+        with mock.patch("support.COMMAND", (sys.executable, "-c", script)):
+            self.assertIn("\nNotes\n", self.browse()["preview"])
 
     def test_gives_the_status_of_fzf(self):
         self.update("formula:tool", "1", "2")
@@ -425,6 +451,7 @@ class OpenTest(OpenedTest):
             "https://[1.2.3.4]/",
             "http\u017f://tool.example/",
             "https://tool.example/\u202ea",
+            "https://tool.example/a b",
         ):
             with self.subTest(url=url):
                 self.assertFalse(sources.is_link(url))
@@ -494,14 +521,19 @@ class OpenTest(OpenedTest):
             self.update(name, "1", "2")
         for number, name in enumerate(names, 1):
             self.assertIn(f"{name}: no\n", self.open(number, status=1)[1])
-        position = updates.position(updates.read_runs(self.state))
-        self.env["BUMPNOTES_IN_PICKER"] = position
+        self.pick()
         for number, kept in enumerate((start + "x" * 42, start + "字" * 14), 1):
             with self.subTest(kept=kept):
                 self.assertEqual(
                     self.open(number, status=1)[1],
                     f"bumpnotes: could not open {kept}: no\n",
                 )
+
+    def test_keeps_a_long_reason_outside_the_picker(self):
+        self.update("formula:tool", "1", "2")
+        reason = "word " * 100 + "the end"
+        self.shell_command("open", f"echo '{reason}' >&2; exit 1")
+        self.assertIn(f": {reason}\n", self.open(1, status=1)[1])
 
     def test_needs_the_number_of_an_update(self):
         self.update("formula:tool", "1", "2")

@@ -15,10 +15,10 @@ summaries.
 
 ## Implementation
 
-- Python, with the standard library only.
-- `gh`, `fzf` and `bat` are called as external commands. Without `bat`, the
-  output is plain. Only `browse` needs `fzf`, and `list` and `fetch` do the same
-  without it.
+- Python, with the standard library, except for laying out the notes. That takes
+  `rich`, `markdown-it-py` and `pygments`.
+- `gh` and `fzf` are called as external commands. Only `browse` needs `fzf`, and
+  `list` and `fetch` do the same without it.
 - Installed with `uv tool install`, on a Python that uv manages. A Python from
   mise could disappear in a `mise upgrade` or `mise prune`.
 - There are no releases. `main` is what gets installed.
@@ -238,13 +238,12 @@ for another update.
   fetches those of the latest run together. Until the notes are there, the
   preview says so, instead of still showing those of the update before.
 - The full text always opens in a pager, even if it is short, because `fzf`
-  covers what was only printed. That is `less`, which gets the text with the
-  colors of `bat`, or without them if `bat` is missing or fails. The preview is
-  drawn again afterwards, because it can have failed before.
-- Of the user's own settings, only the colors of `fzf`, the theme of `bat`, and
-  the mouse and the keys in `less` apply here. There are too many others that
-  would change the rows, the keys or the search, show something else than the
-  notes, or close the pager at once. `fetch` on its own leaves all that to `bat`.
+  covers what was only printed. That is `less`. The preview is drawn again
+  afterwards, because it can have failed before.
+- Of the user's own settings, only the colors of `fzf`, and the mouse, the keys,
+  the history file and the secure mode of `less` apply here. There are too many
+  others that would change the rows, the keys or the search, show something else
+  than the notes, or close the pager at once.
 - `fzf` waits until the browser was opened. In the background, that would be lost
   when `browse` is left right away. `open` gets ten seconds to answer, after a
   fraction of a second to find the link. Keys pressed meanwhile, such as Esc or
@@ -265,6 +264,88 @@ opens the release of the new version if that is in the cache, however old, and
 otherwise the page that is known. The pages are opened one at a time, to know
 which one failed. When `open` does not answer, the rest are not tried.
 
+## Laying out the notes
+
+On a terminal and in `browse`, `rich` lays out the Markdown. Into a pipe or a
+file, it always goes as it is.
+
+This is the only part with dependencies. Commands that lay out Markdown were
+tried first. `glow` joins the paragraphs of a list item without a space, and
+breaks lines within names such as `--preview-window`. `mdcat` drops or changes
+ordinary text, such as what is between two `$`, so that the Markdown had to be
+rewritten for it, and each change to that broke something else. A library gives
+the parsed text instead:
+
+- The Markdown itself is never changed before it is parsed, except that comments
+  at the start are left out, because GitHub puts one into the notes that it
+  generates. What should look different is changed in the parsed text, or in how
+  it is drawn.
+- Each release is laid out on its own, so that a mistake in one, such as a code
+  block without an end, does not change the next. The headings of `bumpnotes`
+  are not Markdown, and are shown in reverse to stand out from those of the
+  notes.
+- The notes are as wide as the preview or the terminal, but not over 100 columns.
+  None of their lines is longer than that, so that long names, addresses and
+  lines of code are broken. The headings of `bumpnotes` can be longer.
+- The lines of a paragraph stay apart, as they do on GitHub.
+- `rich` only breaks lines at spaces, which leaves a large gap in front of a
+  long text in Chinese or Japanese. In paragraphs and headings, those lines are
+  also broken between its characters, but not in front of a mark such as `、`.
+- Addresses in the text become links as well, so that each part of one that is
+  broken still opens all of it. Which of them are links, where they end and what
+  page they open is the same as on GitHub, even where that is odd: one between
+  `[` and `]` is not a link, and a wide space does not end one. The library that
+  `markdown-it-py` can use for this does not always do the same.
+- A link without a text shows its address. A release with a link that is too long
+  for a terminal is shown as its Markdown.
+- Images are not loaded. Their description is shown, with a link to them. HTML
+  is shown as it is written, other than the comments at the start.
+- The colors are those of the terminal, and there is nothing to set. `NO_COLOR`
+  turns them off. If `UNICODE_VERSION` is set, `rich` takes the width of the
+  characters from that version.
+- `rich` leaves out what has no space left, such as in many lists within each
+  other. If any character of a release is missing in what it gives, or if it
+  fails, that release is shown as its Markdown. So is one with code of which the
+  library for the colors gives a part twice, such as where a text in it does not
+  end. A table with too many columns is shown as its rows.
+- What is laid out can have a million characters together, with the addresses of
+  the links in each of their lines. After that, releases are shown as their
+  Markdown. So is one that gets twice as long as GitHub allows with the addresses
+  that are added to it, one with more than about ten quotes within each other,
+  or one that `rich` makes too much of, such as in narrow columns or with many
+  cells in a table. How much that is cannot be told from the text, so that
+  `bumpnotes` counts what the parser and `rich` make, and stops. It stops far above
+  what an ordinary release needs.
+- Laying out stops after five seconds of processor time, for all releases
+  together. The one that it was at, and those after it, are shown as their
+  Markdown. Some text makes the parser, or the coloring of code, go through all
+  of it again and again. Ordinary text of a million characters takes one or two
+  seconds, but on a slow computer, this can also happen at the end of a very
+  long text.
+  Until then, a text that is made for that can take some hundred megabytes of
+  memory.
+- `fetch` on its own opens `less` as `browse` does, but only for what `less`
+  cannot show at once.
+
+What gets lost was accepted, because showing the Markdown instead would be
+harder to read, and Ctrl-O opens the page:
+
+- Links that are not to a web page, such as to a file in the repository, are
+  shown without where they go.
+- What is broken over several lines is copied with those line ends.
+- Formulas are shown with their `$`, and what is in them as other text:
+  `$a*b*c$` loses both `*`.
+- Cells that a row of a table has too many are not shown. GitHub does the same.
+- Footnotes are shown where they are written, and what is indented below one is
+  taken for other text.
+- `~` within `~~`, or the other way round, can leave both as they are written.
+- Tabs become spaces, and spaces at the end of a line of code are left out.
+- In a table, lines in Chinese or Japanese are only broken at spaces.
+
+A `lesskey` file, or `LESSKEY_CONTENT`, can also hold options for `less`, such as
+one to quit at once. Those apply here as well, because the keys of the user are
+in the same place.
+
 ## Showing text from outside
 
 Release notes are written by other people, and so are the versions and error
@@ -272,7 +353,10 @@ messages that other commands give.
 
 - Control characters, terminal escape sequences and characters that change the
   direction of the text are removed before display, whether it goes to a
-  terminal, a pager or a pipe.
+  terminal, a pager or a pipe. When the text is laid out, that is done after it
+  is parsed, because it could become something else without them. It also goes
+  for those that were written as a reference, such as `&#8238;`. Only links to
+  web pages become links.
 - What has to stay on one line, such as a version, is put on one.
 - As the link of an update, only a valid `https` one is shown and opened, and
   none with characters that would be removed. Instead of any other link to a
@@ -287,8 +371,8 @@ Ubuntu only; macOS is covered by running it on a Mac before pushing. The tests
 use neither the network nor the Homebrew on the machine, and their data is made
 up instead of copied from a real one. Most of them replace the other commands
 with scripts, except for `less`, which `bumpnotes` takes from the system. Those
-for the keys in `browse` need the real `fzf` and `bat` as well, and are skipped
-where one is missing, as in CI.
+for the keys in `browse` need the real `fzf` as well. They are skipped where it
+is missing, as in CI.
 
 The Claude Code hooks split the same checks by when they are useful:
 

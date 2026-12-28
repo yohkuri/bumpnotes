@@ -34,9 +34,8 @@ only counts the changes to dependencies, unless `--all` is given.
 
 `bumpnotes fetch` shows the notes for the latest updates, and `bumpnotes fetch 12`
 those for number 12 in the list. It needs the [GitHub CLI](https://cli.github.com/),
-logged in. With [bat](https://github.com/sharkdp/bat), the notes have colors, and
-open in a pager if they are longer than the terminal, unless bat is set up
-otherwise.
+logged in. On a terminal, the notes are laid out, and open in a pager if they do
+not fit on it. Into a pipe or a file, they go as Markdown.
 
 `bumpnotes open 12` opens the release in the browser if it is still in the cache
 of `fetch` and `browse`, and otherwise the page that is known, such as the list
@@ -45,8 +44,8 @@ of releases.
 `bumpnotes browse` needs [fzf](https://github.com/junegunn/fzf) 0.51 or later. It
 shows the notes next to the list of every update, but leaves out dependencies
 unless `--all` is given. Enter opens the notes in a pager, and Ctrl-O does the
-same as `bumpnotes open`. Of your own settings, only the colors of fzf, the theme
-of bat, and the mouse and the keys in less apply there.
+same as `bumpnotes open`. Of your own settings, only the colors of fzf, and the
+mouse, the keys, the history file and the secure mode of less apply there.
 
 Not every project is known to bumpnotes. To say where the notes of something are,
 add its repository, or a page to link to, to `~/.config/bumpnotes/sources.toml`:

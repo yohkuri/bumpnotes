@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from bumpnotes import checked, history
+from bumpnotes import checked, history, updates
 from bumpnotes.installed import Item, Reading
 
 COMMAND = (sys.executable, "-m", "bumpnotes")
@@ -47,14 +47,6 @@ page = {{
     "nodes": pages[number],
 }}
 print(json.dumps({{"data": {{"repository": {{"releases": page}}}}}}))
-"""
-
-SHOW = """
-import sys
-from pathlib import Path
-
-text = sys.stdin.buffer.read()
-Path({path!r}).write_bytes(" ".join(sys.argv[1:]).encode() + b"\\n" + text)
 """
 
 
@@ -134,8 +126,8 @@ class CommandTest(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
 
-    def wait(self, done):
-        end = time.monotonic() + 10
+    def wait(self, done, seconds=10):
+        end = time.monotonic() + seconds
         while not done():
             self.assertLess(time.monotonic(), end)
             time.sleep(0.02)
@@ -193,6 +185,11 @@ class ReleasesTest(HistoryTest):
         self.pages[repository] = pages
         (self.temp / "pages.json").write_text(json.dumps(self.pages))
 
+    def pick(self):
+        """Have the commands run as in the picker."""
+        position = updates.position(updates.read_runs(self.state))
+        self.env["BUMPNOTES_IN_PICKER"] = position
+
     def publish_notes(self):
         """Have an update with notes, as the first one."""
         self.update("formula:tool", "1", "2")
@@ -224,12 +221,6 @@ class ReleasesTest(HistoryTest):
             return shown.decode()
         finally:
             os.close(output)
-
-    def fake_bat(self):
-        """Have bat write its arguments and its input to a file."""
-        shown = self.temp / "shown"
-        self.python_command("bat", SHOW, path=str(shown))
-        return shown
 
     def outcomes(self, *numbers, status=0):
         """Give what is said about each update."""
