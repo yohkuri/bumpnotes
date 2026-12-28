@@ -16,7 +16,7 @@ summaries.
 ## Implementation
 
 - Python, with the standard library, except for laying out the notes. That takes
-  `rich` and `markdown-it-py`.
+  `rich`, `markdown-it-py` and `pygments`.
 - `gh` and `fzf` are called as external commands. Only `browse` needs `fzf`, and
   `list` and `fetch` do the same without it.
 - Installed with `uv tool install`, on a Python that uv manages. A Python from
