@@ -95,6 +95,31 @@ class LayoutTest(unittest.TestCase):
             # The byte order mark is not a part of the text.
             ("\ufeff# *a*", "a"),
             ("\ufeff<!-- a -->\n\nb", "b"),
+            # Only whole comments are left out, and nothing with them.
+            ("<!-- a -->\n    [b]: --c\nd", "[b]: --c\n\nd"),
+            ("  <!-- a -->\nb", "b"),
+            ("<!-- a -->\n<!-- b -->", "(no text)"),
+            ("<!-->\n*a*\n<!-- b -->\nc", "<!-->\n\na\n\n<!-- b -->\n\nc"),
+            (
+                "<!-- a --!>\n*b*\n<!-- c -->\nd",
+                "<!-- a --!>\n*b*\n<!-- c -->\n\nd",
+            ),
+            ("a|b\n:---:|---\nc|d", "a  b\n────\nc  d"),
+            ("a\n:b:|c\n:-|:-\nd|e", "a\n\n:b:  c\n──────\nd    e"),
+            ("a\n\\||b\\\\|c\n:-|-\nd|e", "a\n\n|  b|c\n──────\nd  e"),
+            ("a\n:-| b\n\nc\n:-|:-\nd", "a\n:-| b\n\nc\n:-|:-\nd"),
+            ("<pre>a</pre>\nb|c\n-|-\nd|e", "<pre>a</pre>\n\nb  c\n────\nd  e"),
+            ("\\\\$5 $a\\_b$ \U00100024", "\\$5 $a_b$ \U00100024"),
+            ("a\\&#8238;b", "a&#8238;b"),
+            ("a\nb\n---", "a\nb"),
+            ("a\\\\\nb\\ \nc\xa0\nd", "a\\\nb\\\nc\xa0\nd"),
+            ("a `b\nc` ```d\ne```", "a b c d e"),
+            ("a `b\n2. # c\nd` e", "a b 2. # c d e"),
+            ("```sh\n`\n```\na\nb `c`", "`\n\na\nb c"),
+            ("a\n```sh\n\nb\n\n```\nc", "a\n\n\nb\n\n\nc"),
+            ("- [^1]: a **b**\n      c", " • [^1]: a b\n   c"),
+            ("> ## a\n> b", "▌ a\n▌ b"),
+            ("> - ## a\n>   b\n>   ` c`", "▌  • a\n▌    b\n▌     c"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
@@ -173,6 +198,10 @@ class LayoutTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text, 10), shown)
 
+        # The emoji are as wide as two letters, so one column is left.
+        text = "😀" * 6 + "日本、テスト"
+        self.assertEqual(self.plain(text, 11), "😀😀😀😀😀\n😀日本、テ\nスト")
+
         # A flag stays whole, also if what is behind it does not fit.
         self.assertEqual(self.plain("a ( 🇯🇵、", 3), "a (\n🇯🇵\n、")
 
@@ -234,6 +263,75 @@ class LayoutTest(unittest.TestCase):
             ("[a](<b )", "[a](<b )", []),
             (f"[a]({'(' * 32}b )", "a", []),
             (f"[a]({'(' * 33}b )", f"[a]({'(' * 33}b )", []),
+            (
+                "[a](https://xn--_-7e0j@xn--_-7e0j.example/%F4%80%80%A4/$b)",
+                "a",
+                ["https://xn--_-7e0j@xn--_-7e0j.example/%F4%80%80%A4/$b"],
+            ),
+            (
+                "<https://$A.example/$b.c$>",
+                "https://$A.example/$b.c$",
+                ["https://$A.example/$b.c$"],
+            ),
+            (
+                "[$](https://a.example) [$](https://b.example)",
+                "$ $",
+                ["https://a.example", "https://b.example"],
+            ),
+            # The text next to an address keeps its own signs.
+            ("[a](https://a.example/b\\(c)**d**", "ad", ["https://a.example/b(c"]),
+            (
+                "[a](https://a_b.example/?c=https://d.example/)**e**.",
+                "ae.",
+                ["https://a_b.example/?c=https://d.example/"],
+            ),
+            (
+                "[a](https://b.example/a]https://c.example/d)*e*.",
+                "ae.",
+                ["https://b.example/a%5Dhttps://c.example/d"],
+            ),
+            (
+                "[a](https://a.example/)https://b.example/__c__.py",
+                "ahttps://b.example/__c__.py",
+                ["https://a.example/", "https://b.example/__c__.py"],
+            ),
+            (
+                "[a](https://a.example/_b_ c)",
+                "[a](https://a.example/_b_ c)",
+                ["https://a.example/_b"],
+            ),
+            (
+                "**https://a.example/b()**;",
+                "https://a.example/b();",
+                ["https://a.example/b()"],
+            ),
+            (
+                "**https://a.example/b**&\u212a;",
+                "**https://a.example/b**&\u212a;",
+                ["https://a.example/b**&%E2%84%AA"],
+            ),
+            (
+                f"**https://a.example/b**&{'c' * 40};",
+                f"https://a.example/b&{'c' * 40};",
+                ["https://a.example/b"],
+            ),
+            (
+                "https://a_b\\.c.example/_d_/",
+                "https://a_b\\.c.example/_d_/",
+                ["https://a_b%5C.c.example/_d_/"],
+            ),
+            (
+                "https://🍎.example/_b_/ https://£.example",
+                "https://🍎.example/_b_/ https://£.example",
+                ["https://%F0%9F%8D%8E.example/_b_/", "https://%C2%A3.example"],
+            ),
+            # Without a server, or with another letter in the scheme, it is none.
+            ("https://?a=*b* https:///_c_/d", "https://?a=b https:///c/d", []),
+            (
+                "\u0130https://a.example/_b_/ http\u017f://a.example/_b_/",
+                "\u0130https://a.example/_b_/ http\u017f://a.example/b/",
+                ["https://a.example/_b_/"],
+            ),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
@@ -286,6 +384,10 @@ class LayoutTest(unittest.TestCase):
             ("https://a.example/100%", ["https://a.example/100%"]),
             ("https://a.b(c):99/d", ["https://a.b(c):99/d"]),
             (f"https://a.{'b' * 300}/c", [f"https://a.{'b' * 300}/c"] * 4),
+            (
+                f"https://a_b.{'abc.' * 75}example/path",
+                [f"https://a_b.{'abc.' * 75}example/path"] * 5,
+            ),
             ("<a id='b' /> https://a.example", ["https://a.example"]),
             ("</a> https://a.example/_b_/", ["https://a.example/_b_/"]),
             ("[b: https://a.example]", []),
@@ -465,6 +567,22 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual(self.lay_out(text), text)
             self.assertLess(time.process_time() - begin, 5)
 
+    def test_lays_out_a_long_text(self):
+        # GitHub does not take more.
+        longest = 125_000
+        item = "- Fix `a --option` when it was [slow](https://a.example/123)\n"
+        cells = f"{'|b' * 30}|\n"
+        for texts, width in (
+            ([f"*a* {'word ' * longest}"[:longest]], 80),
+            ([f"*a* {number}\n\n{item * 2000}" for number in range(4)], 80),
+            ([f"*a*\n\n{cells}{'|-' * 30}|\n{cells * 500}"], 80),
+            ([f"{'- ' * 10}*a* {'word ' * 3000}"], 40),
+        ):
+            with self.subTest(text=texts[0][:20]):
+                shown = layout.lay_out([("Title", text) for text in texts], width)
+                self.assertEqual(shown.count("\x1b[3ma\x1b[0m"), len(texts))
+                self.assertNotIn("*a*", shown)
+
     def test_does_not_take_long(self):
         begin = time.process_time()
         for repeated in (
@@ -473,6 +591,8 @@ class LayoutTest(unittest.TestCase):
         ):
             layout.lay_out([("Title", repeated * 5000)], 80)
         layout.lay_out([("Title", f"`{' ' * 50_000}`")], 80)
+        layout.lay_out([("Title", f"a{' ' * 50_000}|b\n:-|-")], 80)
+        layout.lay_out([("Title", f"a\n:-{' ' * 50_000}b")], 80)
         layout.lay_out([("Title", "www.a " * 20_000)], 80)
         layout.lay_out([("Title", f"[{'www._' * 24_000}]")], 80)
         layout.lay_out([("Title", "[a](b\\(" * 17_000)], 80)

@@ -270,13 +270,14 @@ class BrowseTest(TerminalTest):
                 self.assertEqual(self.opened(), [""] * times)
 
     def test_leaves_nothing_behind_on_a_closed_terminal(self):
-        self.shell_command("open", self.held())
+        # Longer than the test waits for everything to end.
+        self.shell_command("open", "exec /bin/sleep 30")
         fetch = "-m bumpnotes fetch 2"
         # The preview is the first one that fetches.
         for key, awaited, count in (
             ("", fetch, 1),
             (ENTER, fetch, 2),
-            (CTRL_O, f"{self.bin}/open", 1),
+            (CTRL_O, "/bin/sleep 30", 1),
         ):
             with self.subTest(key=key), self.hold() as hold:
                 self.clear_cache()
@@ -300,10 +301,6 @@ class BrowseTest(TerminalTest):
         self.assertTrue(any("less" in each.command for each in self.descendants()))
         self.press("q")
         self.expect_end()
-
-    def held(self):
-        """Give the part of a script that waits as long as there is a file."""
-        return f"while [ -e {self.shell_path('hold')} ]; do /bin/sleep 0.01; done"
 
     def close_and_expect_nothing(self, hold):
         """Close the terminal first, and only then let the commands go on."""
@@ -379,7 +376,7 @@ class BrowseTest(TerminalTest):
         self.quit()
 
     def test_keeps_the_name_visible_in_a_long_error(self):
-        self.shell_command("open", f"echo '{'理由' * 99}' >&2; exit 1")
+        self.shell_command("open", f"echo '{'理由' * 999}' >&2; exit 1")
         self.size = (16, 80)
         self.browse()
         self.expect("formula:two")

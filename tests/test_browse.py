@@ -17,7 +17,7 @@ from unittest import mock
 
 from support import OpenedTest, release
 
-from bumpnotes import cli, commands, display, sources
+from bumpnotes import cli, commands, display, picker, sources
 
 # Runs the commands that it is given for the row next to the prompt, as fzf does,
 # from a directory with a module that nothing should import.
@@ -89,11 +89,13 @@ given = dict(
 """
 
 WAITED = """
-import os, signal, time
+import os, signal, subprocess, time
 from pathlib import Path
 
 told = []
 signal.signal(signal.SIGHUP, lambda *_: told.append(True))
+# It shares the process group, but is not for browse to end.
+other = subprocess.Popen(["/bin/sleep", "30"])
 parent = os.getppid()
 os.kill(parent, signal.SIGINT)
 os.kill(parent, signal.SIGHUP)
@@ -102,7 +104,10 @@ while not told and time.monotonic() < end:
     time.sleep(0.01)
 # Long enough to be told again.
 time.sleep(1.5)
-(Path({temp!r}) / "waited").write_text(f"{{len(told)}} {{os.getppid() == parent}}")
+ended = other.poll()
+other.kill()
+result = f"{{len(told)}} {{os.getppid() == parent}} {{ended}}"
+(Path({temp!r}) / "waited").write_text(result)
 """
 
 FETCHING = "fetching ...\n\x1b[2J"
@@ -335,7 +340,45 @@ class BrowseTest(OpenedTest):
         self.update("formula:tool", "1", "2")
         self.python_command("fzf", WAITED)
         self.bumpnotes("browse", start_new_session=True)
-        self.assertEqual((self.temp / "waited").read_text(), "1 True")
+        self.assertEqual((self.temp / "waited").read_text(), "1 True None")
+
+    def test_tells_fzf_only_while_it_runs(self):
+        told = []
+
+        class Fzf(contextlib.nullcontext):
+            returncode = None
+
+            def __init__(self, *_, **__):
+                super().__init__(self)
+                os.kill(os.getpid(), signal.SIGHUP)
+
+            def communicate(self, *_, **__):
+                self.returncode = 0
+                os.kill(os.getpid(), signal.SIGHUP)
+
+            def send_signal(self, number):
+                told.append((number, self.returncode))
+
+        with (
+            # Without this, it would end the tests.
+            commands.handled(signal.SIGHUP, lambda *_: told.append("missed")),
+            mock.patch.object(subprocess, "Popen", Fzf),
+        ):
+            self.assertEqual(picker.browse(["1\ttool"], "position"), 0)
+        self.assertEqual(told, [(signal.SIGHUP, None)])
+
+    def test_runs_a_python_whose_path_looks_like_a_field(self):
+        python = self.temp / "{1} {}" / "python"
+        python.parent.mkdir()
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
+        self.publish_notes()
+        script = (
+            f"import sys; sys.executable = {str(python)!r}\n"
+            "from bumpnotes.cli import main; sys.exit(main())"
+        )
+        with mock.patch("support.COMMAND", (sys.executable, "-c", script)):
+            self.assertIn("\nNotes\n", self.browse()["preview"])
 
     def test_gives_the_status_of_fzf(self):
         self.update("formula:tool", "1", "2")
@@ -408,6 +451,7 @@ class OpenTest(OpenedTest):
             "https://[1.2.3.4]/",
             "http\u017f://tool.example/",
             "https://tool.example/\u202ea",
+            "https://tool.example/a b",
         ):
             with self.subTest(url=url):
                 self.assertFalse(sources.is_link(url))
@@ -484,6 +528,12 @@ class OpenTest(OpenedTest):
                     self.open(number, status=1)[1],
                     f"bumpnotes: could not open {kept}: no\n",
                 )
+
+    def test_keeps_a_long_reason_outside_the_picker(self):
+        self.update("formula:tool", "1", "2")
+        reason = "word " * 100 + "the end"
+        self.shell_command("open", f"echo '{reason}' >&2; exit 1")
+        self.assertIn(f": {reason}\n", self.open(1, status=1)[1])
 
     def test_needs_the_number_of_an_update(self):
         self.update("formula:tool", "1", "2")

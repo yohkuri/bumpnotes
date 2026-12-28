@@ -604,6 +604,24 @@ class FetchTest(ReleasesTest):
         self.publish("gh: offline")
         self.assertTrue(self.outcome(status=1).startswith("failed: gh: offline  "))
 
+    def test_leaves_nothing_more_when_the_cache_cannot_be_written(self):
+        path = self.fetch_into_cache()
+        path.unlink()
+        # Nothing can take its place.
+        path.mkdir()
+        (path / "file").touch()
+        self.fetch(1)
+        left = sorted(path.parent.iterdir())
+        self.fetch(1)
+        self.assertEqual(sorted(path.parent.iterdir()), left)
+        # Without a file from before, there is nothing to empty either.
+        (path / "file").unlink()
+        path.rmdir()
+        path.with_suffix(".tmp").unlink()
+        path.with_suffix(".tmp").mkdir()
+        self.fetch(1)
+        self.assertFalse(path.exists())
+
     def test_empties_old_notes_that_it_cannot_delete(self):
         path = self.fetch_into_cache()
         self.age_cache(days=2)
