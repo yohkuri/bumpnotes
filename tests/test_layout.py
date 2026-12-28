@@ -30,6 +30,13 @@ class FetchTest(ReleasesTest):
         ]
         self.assertEqual(self.fetch(1).stdout, "\n\n".join(parts) + "\n")
 
+    def test_leaves_the_end_to_the_parser(self):
+        # Without the last character, it would be a heading.
+        self.update("formula:tool", "1", "2")
+        self.publish([release("2", "a\r\n---\x1f\r\n"), release("1")])
+        self.pick()
+        self.assertTrue(self.fetch(1).stdout.endswith("\n\na\n---\n"))
+
     def test_leaves_the_text_alone_elsewhere(self):
         self.update("formula:tool", "1", "2")
         self.publish([release("2", "\n \n    code\n&#27; $"), release("1")])
@@ -129,6 +136,17 @@ class LayoutTest(unittest.TestCase):
             ("123456789(日)", "123456789\n(日)"),
             ("😀" * 6 + "日本、テスト", "😀😀😀😀😀\n😀日本、テ\nスト"),
             ("a\t日本語", "a       日\n本語"),
+            ("12345678（API）", "12345678\n（API）"),
+            ("abcd（ijklmn）", "abcd\n（ijklmn）"),
+            ("123456789(ab日", "123456789\n(ab日"),
+            ("12345678」）次", "1234567\n8」）次"),
+            ("日日日日“中文”", "日日日日\n“中文”"),
+            ("日日日日日｡次", "日日日日\n日｡次"),
+            ("12345678👩\u200d💻、次", "12345678\n👩\u200d💻、次"),
+            ("123456789e\u0301、次", "123456789\ne\u0301、次"),
+            ("」" * 6, "」」」」」\n」"),
+            ("\u200b" * 45 + "12345678901", "\u200b" * 45 + "1234567890\n1"),
+            ("<pre>\n    1234567\n</pre>", "<pre>\n    123456\n7\n</pre>"),
             # These have spaces.
             ("🔧 한국어 한국어", "🔧 한국어\n한국어"),
         ):
@@ -158,16 +176,28 @@ class LayoutTest(unittest.TestCase):
                 " https://a.example",
                 ["https://a.example"] * 2,
             ),
+            (
+                "[&#8203;](https://a.example)",
+                "\u200bhttps://a.example",
+                ["https://a.example"] * 2,
+            ),
+            (
+                "[<https://a.example>](https://b.example)",
+                "https://a.example https://b.example",
+                ["https://a.example", "https://b.example"],
+            ),
+            ("*a*\n\n[](#b)", "a", []),
+            ("![\u200b](a.png)", "image", []),
+            ("[![a\u202eb](c.png)](https://d.example)", "ab", ["https://d.example"]),
+            ("[![\u200e](a.png)](https://b.example)", "image", ["https://b.example"]),
+            ("a![ b ](c.png)d", "a b d", []),
+            ("![a ![**b** &amp;](c) d](e)", "a b & d", []),
             ("[a]( https://a.example/b 'c')", "a", ["https://a.example/b"]),
             ("![**a** &amp; `b`\nc](d.png)", "a & b c", []),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
                 self.assertEqual(self.links(text), links)
-        address = f"https://a.example/{'b' * 3000}"
-        for text, start in ((f"[a]({address})", f"a({address})"), (address, address)):
-            self.assertIn(start, self.plain(text).replace("\n", "").replace(" ", ""))
-            self.assertEqual(self.links(text), [])
         text = "[<https://a.example> b](https://b.example) c"
         self.assertRegex(self.lay_out(text), r"b\x1b\[0m\x1b\]8;;\x1b\\ c$")
         links = self.links("[one two three four](https://a.example)", 8)
@@ -193,6 +223,34 @@ class LayoutTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.links(text), [address])
+        # GitHub looks for the end like this, and for a server.
+        for text, links in (
+            ("https://a.example/b(c(d)e)f", ["https://a.example/b(c(d)e)f"]),
+            ("(https://a.example/b(c))d)", ["https://a.example/b(c))d"]),
+            ("https://a.example/(b/c", ["https://a.example/(b/c"]),
+            ("https://a.example/b&copy;", ["https://a.example/b"]),
+            ("https://a.example/?b&amp;c;", ["https://a.example/?b&amp;c"]),
+            ("-https://a.example/b_", ["https://a.example/b"]),
+            ("_https://a.example_", ["https://a.example"]),
+            ("https://a.example/b[]=c]d", ["https://a.example/b%5B%5D=c"]),
+            ("https://a.example/b<i>", ["https://a.example/b"]),
+            ("ahttps://a.example https:/b \\https://c", []),
+            ("https://a_b.example https://-a.example", []),
+            ("https://a_b.c.example", ["https://a_b.c.example"]),
+            (f"https://{'a.' * 10}b_.example", [f"https://{'a.' * 10}b_.example"]),
+            ("(https://a.example/(b)))", ["https://a.example/(b)"]),
+            ("https://a.example/b&;", ["https://a.example/b&"]),
+            ("[https://a.example](https://b.example)", ["https://b.example"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.links(text), links)
+        for text, shown in (
+            ("https://a.example/b&copy;", "https://a.example/b©"),
+            ("ftp://a.example/_b_/", "ftp://a.example/_b_/"),
+            ("ahttps://a.example/_b_/", "ahttps://a.example/b/"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.plain(text), shown)
         # Each part of one that takes several lines has all of it.
         address = "https://a.example/" + "b" * 20
         self.assertEqual(self.links(address, 15), [address] * 3)
@@ -236,10 +294,17 @@ class LayoutTest(unittest.TestCase):
             ("> " * 5000 + "*a*", 100),
             ("> > > > *a*", 15),
             ("1234567. *唯*", 10),
+            (f"*a* [b](https://a.example/{'c' * 3000})", 80),
+            # What rich adds does not make up for what it leaves out.
+            ("1. *a*\n\n> > > > 1", 12),
+            ("- *a*\n\n> > > > •", 12),
+            (f"{'> ' * 19}{'*a*\n' * 26000}".strip(), 80),
             (f"*a*\n```rst\n{directives}{' ' * 300}b\n```", 80),
         ):
             with self.subTest(text=text[:20]):
                 self.assertEqual(self.lay_out(text, width), text)
+        with mock.patch.object(layout.Console, "capture", side_effect=ValueError):
+            self.assertEqual(self.lay_out("*a*"), "*a*")
         # Only that one.
         blocks = [("Title", "> > > > *a\u202e*"), ("Title", "*a*")]
         shown = layout.lay_out(blocks, 15)
@@ -268,6 +333,14 @@ class LayoutTest(unittest.TestCase):
                 parts = shown.removesuffix("\n").split("\n\n")[1::2]
                 pairs = zip(parts, texts, strict=True)
                 self.assertEqual([part != text for part, text in pairs], laid_out)
+        # Those in a quote count more than once, and so do long ones.
+        for text, laid_out in (
+            ("*a*\nb\nc\nd\n", True),
+            ("> *a*\n> b\n> c\n", False),
+            (f"*a* {'b ' * 200}", False),
+        ):
+            with self.subTest(text=text), mock.patch.object(layout, "LINES", 5):
+                self.assertEqual("\x1b" in self.lay_out(text), laid_out)
         # Nearly each letter has the whole address.
         text = f"[{'*a* b ' * 2000}](https://a.example/{'c' * 2000})"
         self.assertEqual(self.lay_out(text), text)

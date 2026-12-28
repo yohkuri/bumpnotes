@@ -16,7 +16,7 @@ summaries.
 ## Implementation
 
 - Python, with the standard library, except for laying out the notes. That takes
-  `rich`, `markdown-it-py` and `linkify-it-py`.
+  `rich` and `markdown-it-py`.
 - `gh` and `fzf` are called as external commands. Only `browse` needs `fzf`, and
   `list` and `fetch` do the same without it.
 - Installed with `uv tool install`, on a Python that uv manages. A Python from
@@ -292,21 +292,24 @@ the parsed text instead:
   long text in Chinese or Japanese. In paragraphs and headings, those lines are
   also broken between its characters, but not in front of a mark such as `、`.
 - Addresses in the text become links as well, so that each part of one that is
-  broken still opens all of it.
-- A link without a text shows its address, and so does one that is too long for
-  a terminal.
+  broken still opens all of it. They end where they do on GitHub, which the
+  library that `markdown-it-py` can use for this does not always do.
+- A link without a text shows its address. A release with a link that is too long
+  for a terminal is shown as its Markdown.
 - Images are not loaded. Their description is shown, with a link to them. HTML
   is shown as it is written, other than the comments at the start.
 - The colors are those of the terminal, and there is nothing to set. `NO_COLOR`
-  turns them off.
+  turns them off. If `UNICODE_VERSION` is set, `rich` takes the width of the
+  characters from that version.
 - `rich` leaves out what has no space left, such as in many lists within each
   other. If any character of a release is missing in what it gives, or if it
   fails, that release is shown as its Markdown. A table with too many columns is
   shown as its rows.
 - What is laid out can have a million characters together, with the addresses of
   the links in each of their lines. After that, releases are shown as their
-  Markdown. Ordinary text of that length takes one or two seconds, and so does
-  the longest release that GitHub allows, whatever is in it.
+  Markdown, and so is one with too many lines within others, such as in quotes.
+  Ordinary text of that length takes one or two seconds. The longest release that
+  GitHub allows takes up to about three, whatever is in it.
 - `fetch` on its own opens `less` as `browse` does, but only for what `less`
   cannot show at once.
 
@@ -319,6 +322,9 @@ harder to read, and Ctrl-O opens the page:
 - Formulas are shown with their `$`, and what is in them as other text:
   `$a*b*c$` loses both `*`.
 - Cells that a row of a table has too many are not shown. GitHub does the same.
+- Footnotes are shown where they are written, and what is indented below one is
+  taken for other text.
+- `~` within `~~`, or the other way round, can leave both as they are written.
 - Tabs become spaces, and spaces at the end of a line of code are left out.
 - In a table, lines in Chinese or Japanese are only broken at spaces.
 

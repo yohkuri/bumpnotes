@@ -328,7 +328,7 @@ def _heading(update: updates.Update, source: sources.Source, result: Result) -> 
 
 def _notes(release: Release) -> display.Block:
     # Spaces in front of the first line can make it code.
-    text = _BLANK_START.sub("", re.sub(r"\r\n?", "\n", release.text)).rstrip()
+    text = _BLANK_START.sub("", re.sub(r"\r\n?", "\n", release.text)).rstrip("\n")
     if not display.clean(text).strip():
         text = "(no text)"
     return f"── {_line(release.tag)}  {release.date}", text

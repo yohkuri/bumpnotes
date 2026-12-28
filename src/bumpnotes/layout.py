@@ -6,15 +6,18 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from string import ascii_letters
 
-from linkify_it import LinkifyIt
 from markdown_it import MarkdownIt
 from markdown_it.rules_block import StateBlock, reference
+from markdown_it.rules_inline import StateInline
 from markdown_it.token import Token
-from rich.cells import cell_len, chop_cells
+from rich.cells import cell_len, split_graphemes
 from rich.console import Console
 from rich.markdown import CodeBlock, Heading, Markdown, Paragraph, TableElement
 from rich.segment import Segments
+from rich.style import Style
+from rich.styled import Styled
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
@@ -28,6 +31,9 @@ WIDEST = 100
 # How many characters to lay out, and to make of them. That takes about a second for
 # ordinary text.
 LIMIT = 1_000_000
+# How many lines of one release to draw, each counted again for all that is around it.
+# That takes up to three seconds.
+LINES = 150_000
 # Terminals do not take longer ones.
 LONGEST_LINK = 2083
 # How much space a column needs.
@@ -46,27 +52,25 @@ _FILL = re.compile(r"(?: |\x1b\[[0-9;]*m)+$", re.MULTILINE)
 _WIDE = r"\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef\U00020000-\U0003ffff"
 _NOT_FIRST = (
     r",.:;!?)\]}、。，．・：；？！）」』】〕］｝〉》〜ー々…"
-    r"ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
+    r"｡､｣”’ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
     # A part of the character in front.
     r"\u3099\u309a\uff9e\uff9f\ufe00-\ufe0f\U000e0100-\U000e01ef"
 )
-_NOT_LAST = r"(\[{（「『【〔［｛〈《"
+# Those that are also within a word come first.
+_OPENING = r"(\[{“‘"
+_NOT_LAST = rf"{_OPENING}（「『【〔［｛〈《｢"
 _NARROW = rf"[^\s{_WIDE}{_NOT_LAST}]++"
 _WORD = re.compile(
-    rf"[{_NOT_LAST}]*+(?:{_NARROW}(?:[{_NOT_LAST}]++{_NARROW})*+|[^\s{_NOT_LAST}])"
+    rf"[{_NOT_LAST}]*+(?:{_NARROW}(?:[{_OPENING}]++{_NARROW})*+|[^\s{_NOT_LAST}])"
     rf"[{_NOT_FIRST}]*+|[{_NOT_LAST}]++"
 )
-_CLOSING = re.compile(rf"[{_NOT_FIRST}]")
+_BOUND = re.compile(rf"(?=[{_NOT_FIRST}])|(?<=[{_NOT_LAST}])")
+# The start of an address, from behind such as "https", and what can be its end.
+_SERVER = re.compile(r"://(?![._-])((?:[\w.-]|[^\x00-\x7f\s])+)")
+_EDGE = re.compile(r"[\s<\[\]]")
+# On what comes from the text, and not from rich.
+_TEXT = Style(meta={"text": True})
 _THEME = Theme({"markdown.code": "cyan", "markdown.code_block": "none"})
-
-
-class _Links(LinkifyIt):
-    def match_at_start(self, text):
-        match = super().match_at_start(text)
-        if match:
-            # As on GitHub. They can be the end of what is around the address.
-            match.url = match.url.rstrip("?!.,:*_~'\"")
-        return match
 
 
 class _Parser(MarkdownIt):
@@ -92,7 +96,8 @@ class _Heading(Heading):
 class _CodeBlock(CodeBlock):
     def __rich_console__(self, console, options):
         text = str(self.text).removesuffix("\n")
-        yield Syntax(text, self.lexer_name, theme=self.theme, word_wrap=True)
+        code = Syntax(text, self.lexer_name, theme=self.theme, word_wrap=True)
+        yield Styled(code, _TEXT)
 
 
 class _Table(TableElement):
@@ -124,7 +129,7 @@ class _Notes(Markdown):
 
     def __init__(self, tokens: list[Token]) -> None:
         # The colors are those of the terminal.
-        super().__init__("", code_theme="ansi_dark")
+        super().__init__("", code_theme="ansi_dark", style=_TEXT)
         self.parsed = tokens
 
 
@@ -141,7 +146,12 @@ def lay_out(blocks: Sequence[Block], width: int) -> str:
         if not text:
             continue
         if text not in laid_out and len(text) <= left:
-            laid_out[text] = _lay_out(text, min(width, WIDEST))
+            try:
+                laid_out[text] = _lay_out(text, min(width, WIDEST))
+            except Exception:
+                # The text can hold anything, and code in it goes to one of many lexers.
+                # Some of them fail when it is nested too deeply.
+                laid_out[text] = None
         shown = laid_out.get(text)
         if shown is None or len(shown) > left:
             shown = clean(text)
@@ -163,17 +173,20 @@ def _lay_out(text: str, width: int) -> str | None:
         # Some of it comes before the width.
         _environ={},
     )
-    try:
-        tokens = list(_adapt(_parser().parse(_COMMENTS.sub("", text) or "(no text)")))
-        segments = list(console.render(_Notes(tokens)))
-    except Exception:
-        # The text can hold anything, and code in it goes to one of many lexers. Some
-        # of them fail when it is nested too deeply.
+    tokens = _parser().parse(_COMMENTS.sub("", text) or "(no text)")
+    lines = sum(
+        (token.content.count("\n") + len(token.content) // width + 1) * token.level
+        for token in tokens
+    )
+    if lines > LINES:
         return None
-    shown = "".join(segment.text for segment in segments)
+    tokens = list(_adapt(tokens))
+    segments = list(console.render(_Notes(tokens)))
+    styled = [(part.text, part.style) for part in segments if part.style]
     # Rich leaves out what has no space left, such as in many lists within each other.
+    shown = "".join(text for text, style in styled if style.meta)
     # Each part of a link has all of its address.
-    links = sum(len(part.style.link or "") for part in segments if part.style)
+    links = sum(len(style.link or "") for _, style in styled)
     if Counter(_text(tokens)) - Counter(shown) or links > LIMIT:
         return None
     with console.capture() as capture:
@@ -185,16 +198,13 @@ def _lay_out(text: str, width: int) -> str | None:
 def _parser() -> MarkdownIt:
     options = {
         "html": True,
-        "linkify": True,
         # What is deeper would be left out. Python gives up long before.
         "maxNesting": sys.maxsize,
         "strikethrough_single_tilde": True,
     }
     parser = _Parser("commonmark", options)
-    parser.linkify = _Links()
-    # Only what starts as an address does is one.
-    parser.linkify.set({"fuzzy_link": False})
     parser.block.ruler.at("reference", _reference)
+    parser.inline.ruler.at("linkify", _address)
     return parser.enable(["table", "strikethrough", "linkify"])
 
 
@@ -204,60 +214,124 @@ def _reference(state: StateBlock, start: int, end: int, silent: bool) -> bool:
     return not is_footnote and reference(state, start, end, silent)
 
 
+def _address(state: StateInline, silent: bool) -> bool:
+    """Make a link of an address in the text, as GitHub does."""
+    source = state.src
+    server = _SERVER.match(source, state.pos, state.posMax)
+    # One more, because it could be a part of another word.
+    word = re.search(r"[a-z]*$", source[max(state.pos - 6, 0) : state.pos], re.I)
+    scheme = word[0] if word else ""
+    if (
+        state.linkLevel
+        or not server
+        or scheme.lower() not in ("http", "https", "ftp")
+        or not state.pending.endswith(scheme)
+    ):
+        return False
+    # GitHub does not look at the last character of the text.
+    parts = source[server.start(1) : min(server.end(), state.posMax - 1)].split(".")
+    if len(parts) <= 11 and "_" in "".join(parts[-2:]):
+        return False
+    end = _address_end(source, server.start(1), state.posMax)
+    text = source[state.pos - len(scheme) : end]
+    if not silent:
+        state.pending = state.pending.removesuffix(scheme)
+        link = state.push("link_open", "a", 1)
+        link.attrs = {"href": state.md.normalizeLink(text)}
+        state.push("text", "", 0).content = text
+        state.push("link_close", "a", -1)
+    state.pos = end
+    return True
+
+
+def _address_end(text: str, start: int, end: int) -> int:
+    depth = 0
+    for edge in _EDGE.finditer(text, start, end):
+        depth += (edge[0] == "[") - (edge[0] == "]")
+        # It can be the text of a link.
+        if edge[0] not in "[]" or depth < 0:
+            end = edge.start()
+            break
+    surplus = text.count(")", start, end) - text.count("(", start, end)
+    # What is at its end can belong to the text around it.
+    while end > start:
+        last = text[end - 1]
+        if last == ")" and surplus > 0:
+            surplus -= 1
+        elif last == ";":
+            name = end - 1
+            while text[name - 1] in ascii_letters:
+                name -= 1
+            if name < end - 1 and text[name - 1] == "&":
+                end = name
+        elif last not in "?!.,:*_~'\"":
+            break
+        end -= 1
+    return end
+
+
 def _adapt(tokens: Iterable[Token]) -> Iterator[Token]:
     """Have rich show what GitHub does, and nothing that the terminal would act on."""
-    # The addresses of the links around, and whether there is something to see in them.
-    addresses = []
-    is_empty = False
+    # For each link around, its address, and what there is to see of it: something,
+    # only another link, or nothing.
+    links = []
     for token in tokens:
         if token.type == "image":
-            shown = [
-                child.content
-                if child.content or not child.type.endswith("break")
-                else " "
-                for child in token.children or ()
-            ]
-            label = _shown("".join(shown).strip() or "image")
+            label = clean(_description(token))
+            label = _shown(label if _is_visible(label) else "image")
             link = Token("link_open", "a", 1, attrs={"href": token.attrs["src"]})
-            parts = (
-                [label] if addresses else [link, label, Token("link_close", "a", -1)]
-            )
-            yield from _adapt(parts)
-            is_empty = False
+            if links:
+                links[-1][1] = "something"
+                yield label
+            else:
+                yield from _adapt([link, label, Token("link_close", "a", -1)])
             continue
         if token.children is not None:
             token.children = list(_adapt(token.children))
         token.content = clean(token.content)
         if token.type == "link_open":
             address = str(token.attrs["href"])
-            addresses.append(address if _PAGE.fullmatch(address) else "")
-            is_empty = True
-            if 0 < len(addresses[-1]) <= LONGEST_LINK:
+            if not _PAGE.fullmatch(address):
+                address = ""
+            elif len(address) > LONGEST_LINK:
+                raise ValueError("the terminal would not take the link")
+            links.append([address, ""])
+            if address:
                 yield token
         elif token.type == "link_close":
-            address = addresses.pop()
-            if address and is_empty:
-                yield _shown(address)
-            if 0 < len(address) <= LONGEST_LINK:
+            address, seen = links.pop()
+            if address:
+                if seen != "something":
+                    yield _shown(f" {address}" if seen else address)
                 yield token
-            elif address and not is_empty:
-                yield _shown(f" ({address})")
-            is_empty = False
+            if links and not links[-1][1]:
+                links[-1][1] = "a link"
         elif token.type == "softbreak":
             # GitHub keeps the lines of a paragraph apart.
             yield Token("hardbreak", "br", 0)
-        elif token.type == "html_inline":
-            yield _shown(token.content)
-            is_empty = False
         elif token.type == "html_block":
             yield Token("paragraph_open", "p", 1)
             yield _shown(token.content.rstrip("\n"))
             yield Token("paragraph_close", "p", -1)
         else:
+            if token.type == "html_inline":
+                token = _shown(token.content)
             # Rich looks for the language up to the first space.
             token.info = " ".join(token.info.split())
-            is_empty = is_empty and not token.content.strip()
+            if links and _is_visible(token.content):
+                links[-1][1] = "something"
             yield token
+
+
+def _description(token: Token) -> str:
+    """Give the text of an image."""
+    if token.type == "image":
+        return "".join(map(_description, token.children or ()))
+    return " " if token.type.endswith("break") else token.content
+
+
+def _is_visible(text: str) -> bool:
+    return cell_len("".join(text.split())) > 0
 
 
 def _shown(text: str) -> Token:
@@ -267,7 +341,8 @@ def _shown(text: str) -> Token:
 def _text(tokens: Iterable[Token]) -> str:
     """Give the text of the tokens, without spaces."""
     parts = [
-        _text(token.children) if token.children else token.content for token in tokens
+        token.content if token.children is None else _text(token.children)
+        for token in tokens
     ]
     return "".join("".join(parts).split())
 
@@ -278,29 +353,45 @@ def _broken(text: Text, width: int) -> Text:
     text.expand_tabs()
     lines = []
     for line in text.split():
-        breaks = []
-        # The start of the line, and the end of what is on it.
-        start = end = 0
         plain = line.plain
-        used = 0
+        breaks = []
+        # The end of the word before, and how much of the line there is up to it.
+        end = used = 0
         for word in _WORD.finditer(plain):
-            used += cell_len(plain[end : word.end()])
-            if start < word.start() and used > width:
-                start = word.start()
+            size = cell_len(word[0])
+            used += cell_len(plain[end : word.start()])
+            # What is in front of the first word stays there.
+            start = word.start() if end else 0
+            if start and used + size > width:
                 breaks.append(start)
-                used = cell_len(word[0])
+                used = 0
             end = word.end()
-            while used > width:
-                # A word that is longer than a line. This is as much of it as fits.
-                first = start
-                head = chop_cells(plain[start : min(end, start + 4 * width)], width)[0]
-                if not head:
-                    # Not even one character does.
-                    break
-                start += len(head)
-                if len(head) > 1 and _CLOSING.match(plain, start):
-                    start -= 1
-                breaks.append(start)
-                used -= cell_len(plain[first:start])
+            if used + size > width:
+                more, used = _split(plain[start:end], width)
+                breaks += [start + offset for offset in more]
+            else:
+                used += size
         lines += line.divide(breaks)
     return Text("\n").join(lines)
+
+
+def _split(word: str, width: int) -> tuple[list[int], int]:
+    """Find where to break a long word, and how much of it is on its last line."""
+    parts, _ = split_graphemes(word)
+    breaks = []
+    first = used = 0
+    for number, (start, _, size) in enumerate(parts):
+        if used + size > width:
+            last = number
+            while last > first and _BOUND.match(word, parts[last][0]):
+                last -= 1
+            if last > first:
+                start = parts[last][0]
+                used = sum(size for _, _, size in parts[last:number])
+                first = last
+            else:
+                used = 0
+                first = number
+            breaks.append(start)
+        used += size
+    return breaks, used
