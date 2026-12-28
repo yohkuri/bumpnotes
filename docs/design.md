@@ -16,9 +16,9 @@ summaries.
 ## Implementation
 
 - Python, with the standard library only.
-- `gh`, `fzf` and `bat` are called as external commands. Without `bat`, the
-  output is plain. Only `browse` needs `fzf`, and `list` and `fetch` do the same
-  without it.
+- `gh`, `fzf`, `mdcat` and `bat` are called as external commands. Without the
+  last two, the output is plain. Only `browse` needs `fzf`, and `list` and
+  `fetch` do the same without it.
 - Installed with `uv tool install`, on a Python that uv manages. A Python from
   mise could disappear in a `mise upgrade` or `mise prune`.
 - There are no releases. `main` is what gets installed.
@@ -238,13 +238,12 @@ for another update.
   fetches those of the latest run together. Until the notes are there, the
   preview says so, instead of still showing those of the update before.
 - The full text always opens in a pager, even if it is short, because `fzf`
-  covers what was only printed. That is `less`, which gets the text with the
-  colors of `bat`, or without them if `bat` is missing or fails. The preview is
-  drawn again afterwards, because it can have failed before.
-- Of the user's own settings, only the colors of `fzf`, the theme of `bat`, and
-  the mouse and the keys in `less` apply here. There are too many others that
-  would change the rows, the keys or the search, show something else than the
-  notes, or close the pager at once. `fetch` on its own leaves all that to `bat`.
+  covers what was only printed. That is `less`. The preview is drawn again
+  afterwards, because it can have failed before.
+- Of the user's own settings, only the colors of `fzf`, the themes of `mdcat` and
+  `bat`, and the mouse, the keys, the history file and the secure mode of `less`
+  apply here. There are too many others that would change the rows, the keys or
+  the search, show something else than the notes, or close the pager at once.
 - `fzf` waits until the browser was opened. In the background, that would be lost
   when `browse` is left right away. `open` gets ten seconds to answer, after a
   fraction of a second to find the link. Keys pressed meanwhile, such as Esc or
@@ -265,6 +264,70 @@ opens the release of the new version if that is in the cache, however old, and
 otherwise the page that is known. The pages are opened one at a time, to know
 which one failed. When `open` does not answer, the rest are not tried.
 
+## Laying out the notes
+
+On a terminal and in `browse`, `mdcat` lays out the Markdown. If it is missing or
+fails, `bat` only gives it colors, and without `bat` it is shown as it is. Into
+a pipe or a file, the Markdown always goes as it is.
+
+`mdcat` was chosen over `glow`, which more people use: `glow` joins the
+paragraphs of a list item without a space, and breaks lines within names such as
+`--preview-window`. Both are common in release notes. A Python library would be
+a dependency of `bumpnotes` itself.
+
+- Each release is laid out on its own, so that a mistake in one, such as a code
+  block without an end, does not change the next. The headings of `bumpnotes` are
+  not Markdown, and are shown in reverse to stand out from those of the notes.
+- Paragraphs, lists and tables are as wide as the preview or the terminal, but
+  not over 100 columns. Headings, code, long words and text with tabs can be
+  longer.
+- The lines of a paragraph stay apart, as they do on GitHub.
+- `mdcat` leaves some things out: what is between two `$` or after a `:` at the
+  start of a line, because it can be a formula or a definition, and what is
+  between two `---` at the start of the text, as metadata. The first two are
+  replaced by characters that the text does not have, and put back afterwards,
+  and so are `*` and `_` in an address, where GitHub does not take them for marks.
+  An empty line in front prevents the last one. Footnotes are shown with their
+  marks, because `mdcat` drops a part of what is in them.
+- Comments at the start are left out, because GitHub puts one into the notes that
+  it generates. Other HTML stays as it is.
+- Images are not loaded.
+- Of the settings for `mdcat`, only the theme in `MDCAT_THEME` applies. Its
+  configuration file is not read, because it can also change the text, such as
+  `--` into a dash.
+- When `mdcat` takes more than five seconds for a release, that counts as a
+  failure. After a failure, it is ended for the other releases as well, so that
+  nothing waits for those. More than two million characters are not laid out at
+  all, and neither are links that would become so long, because each of their
+  lines has the whole address.
+- `fetch` on its own opens `less` as `browse` does, but only for what `less`
+  cannot show at once. With `bat`, the pager is that of `bat`, with all that the
+  user has set.
+
+What gets lost was accepted, because showing the Markdown instead would be harder
+to read, and Ctrl-O opens the page:
+
+- Links in a table, and those that are not to a web page, such as to a file in the
+  repository, are shown without where they go. An image without a description is
+  not shown at all, or as a number if it is a link.
+- A link to a server with a `$` in its name goes to another name. No server can
+  have either of them.
+- In a table that is too wide, long names are broken into several lines. With too
+  many columns, its rows go over the width as well.
+- Formulas are shown with their `$`, and what is in them as other text: `$a*b*c$`
+  loses both `*`. To find out what is a formula and what is code would take a
+  parser for Markdown.
+- A heading or a horizontal line within a quote is shown without the mark of the
+  quote.
+- A table right below a line of text is shown as its lines, because `mdcat` does
+  not start one there.
+- Code within a paragraph that goes over several lines can get a few spaces too
+  many, such as after a line with only a sign.
+
+A `lesskey` file, or `LESSKEY_CONTENT`, can also hold options for `less`, such as
+one to quit at once. Those apply here as well, because the keys of the user are
+in the same place.
+
 ## Showing text from outside
 
 Release notes are written by other people, and so are the versions and error
@@ -272,7 +335,9 @@ messages that other commands give.
 
 - Control characters, terminal escape sequences and characters that change the
   direction of the text are removed before display, whether it goes to a
-  terminal, a pager or a pipe.
+  terminal, a pager or a pipe. `mdcat` would turn `&#27;` into the start of an
+  escape sequence, so that such characters are shown as they are written. Of what
+  it gives, only colors and links to web pages are left.
 - What has to stay on one line, such as a version, is put on one.
 - As the link of an update, only a valid `https` one is shown and opened, and
   none with characters that would be removed. Instead of any other link to a
@@ -287,8 +352,8 @@ Ubuntu only; macOS is covered by running it on a Mac before pushing. The tests
 use neither the network nor the Homebrew on the machine, and their data is made
 up instead of copied from a real one. Most of them replace the other commands
 with scripts, except for `less`, which `bumpnotes` takes from the system. Those
-for the keys in `browse` need the real `fzf` and `bat` as well, and are skipped
-where one is missing, as in CI.
+for the keys in `browse` need the real `fzf` and `bat` as well, and some the real
+`mdcat`. They are skipped where one is missing, as in CI.
 
 The Claude Code hooks split the same checks by when they are useful:
 

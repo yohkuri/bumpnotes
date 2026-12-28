@@ -16,7 +16,7 @@ from unittest import mock
 
 from support import OpenedTest, release
 
-from bumpnotes import cli, commands, display, sources, updates
+from bumpnotes import cli, commands, display, sources
 
 # Runs the commands that it is given for the row next to the prompt, as fzf does,
 # from a directory with a module that nothing should import.
@@ -195,7 +195,7 @@ class BrowseTest(OpenedTest):
         self.env["FZF_DEFAULT_OPTS"] = "--color=dark"
         self.assertEqual(self.browse()["settings"], "--color=dark")
 
-    def test_passes_only_the_looks_to_bat_and_less(self):
+    def test_passes_only_the_theme_to_bat(self):
         config = self.temp / "batrc"
         config.write_text('--theme="A B"\n--theme-dark C\n--version\n')
         given = {
@@ -203,16 +203,8 @@ class BrowseTest(OpenedTest):
             "BAT_THEME_DARK": "D",
             "BAT_CACHE_PATH": "cache",
             "BAT_WIDTH": "10",
-            "LESS": "-R --mouse -S --wheel-lines=2 +q",
-            "LESSOPEN": "|echo",
         }
-        kept = {
-            "BAT_THEME_DARK": "D",
-            "BAT_CACHE_PATH": "cache",
-            "LESS": "--mouse --wheel-lines=2",
-            "LESSOPEN": "",
-            "LESSCLOSE": "",
-        }
+        kept = {"BAT_THEME_DARK": "D", "BAT_CACHE_PATH": "cache"}
         self.publish_notes()
         self.shell_command("bat", f"/usr/bin/env > {self.shell_path('env')}")
         # With these, bat does not read its file.
@@ -223,10 +215,38 @@ class BrowseTest(OpenedTest):
         ):
             with self.subTest(more=more), mock.patch.dict(self.env, given | more):
                 self.browse()
-                lines = (self.temp / "env").read_text().splitlines()
-                env = dict(line.split("=", 1) for line in lines if "=" in line)
-                looks = {k: v for k, v in env.items() if k.startswith(("BAT", "LESS"))}
-                self.assertEqual(looks, kept | theme)
+                self.assertEqual(self.given_environment("BAT"), kept | theme)
+
+    def test_passes_only_some_settings_to_less(self):
+        also_kept = {
+            "LESSKEY": "keys",
+            "LESSHISTFILE": "-",
+            "LESSSECURE": "1",
+            "LESSSECURE_ALLOW": "edit",
+        }
+        given = {
+            "LESS": "-R --mouse -S --wheel-lines=2 +q",
+            "LESSOPEN": "|echo",
+            "LESSANSIENDCHARS": "K",
+            "LESSCHARSET": "ascii",
+        } | also_kept
+        kept = {
+            "LESS": "--mouse --wheel-lines=2",
+            "LESSCHARSET": "utf-8",
+        } | also_kept
+        script = f"/usr/bin/env > {self.shell_path('env')}"
+        with (
+            mock.patch.dict(os.environ, given, clear=True),
+            self.pager("/bin/sh", "-c", script),
+        ):
+            display._page("Notes\n", always=True)
+        self.assertEqual(self.given_environment("LESS"), kept)
+
+    def given_environment(self, prefix):
+        """Give what a command has written of its environment."""
+        lines = (self.temp / "env").read_text().splitlines()
+        env = dict(line.split("=", 1) for line in lines if "=" in line)
+        return {name: value for name, value in env.items() if name.startswith(prefix)}
 
     def test_takes_over_the_mouse_in_less(self):
         for given, kept in (
@@ -255,7 +275,7 @@ class BrowseTest(OpenedTest):
                 self.subTest(given=given),
                 mock.patch.dict(os.environ, {"LESS": given}),
             ):
-                self.assertEqual(display._picker_environment()["LESS"], kept)
+                self.assertEqual(display._less_environment()["LESS"], kept)
 
     def test_refuses_numbers_from_another_history(self):
         self.update("formula:one", "1", "2")
@@ -301,7 +321,7 @@ class BrowseTest(OpenedTest):
             closing = pool.submit(close)
             start = time.monotonic()
             with self.assertRaises(OSError):
-                display._page("Notes\n", dict(os.environ))
+                display._page("Notes\n", always=True)
             self.assertLess(time.monotonic() - start, 10)
             # It was not for another reason.
             closing.result()
@@ -314,7 +334,7 @@ class BrowseTest(OpenedTest):
         # More than fits into a pipe.
         text = "".join(f"{number}\n" for number in range(50_000))
         with self.pager("/bin/sh", "-c", script):
-            self.assertEqual(display._page(text, dict(os.environ)), 5)
+            self.assertEqual(display._page(text, always=True), 5)
         self.assertEqual((self.temp / "page").read_text(), text)
 
     def test_leaves_interrupts_only_to_the_command(self):
@@ -341,8 +361,7 @@ class BrowseTest(OpenedTest):
         self.publish_notes()
         # Into a pipe, bat has no part in this.
         notes = self.fetch(1).stdout
-        position = updates.position(updates.read_runs(self.state))
-        self.env["BUMPNOTES_IN_PICKER"] = position
+        self.pick()
         for script in ("#!/bin/sh\nexit 1\n", "#!/nothing\n", "#!/bin/sh\nkill $$\n"):
             with self.subTest(script=script):
                 self.command("bat", script)
@@ -494,8 +513,7 @@ class OpenTest(OpenedTest):
             self.update(name, "1", "2")
         for number, name in enumerate(names, 1):
             self.assertIn(f"{name}: no\n", self.open(number, status=1)[1])
-        position = updates.position(updates.read_runs(self.state))
-        self.env["BUMPNOTES_IN_PICKER"] = position
+        self.pick()
         for number, kept in enumerate((start + "x" * 42, start + "字" * 14), 1):
             with self.subTest(kept=kept):
                 self.assertEqual(

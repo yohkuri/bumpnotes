@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from bumpnotes import checked, history
+from bumpnotes import checked, history, updates
 from bumpnotes.installed import Item, Reading
 
 COMMAND = (sys.executable, "-m", "bumpnotes")
@@ -192,6 +192,11 @@ class ReleasesTest(HistoryTest):
     def publish(self, *pages, repository="example/tool"):
         self.pages[repository] = pages
         (self.temp / "pages.json").write_text(json.dumps(self.pages))
+
+    def pick(self):
+        """Have the commands run as in the picker."""
+        position = updates.position(updates.read_runs(self.state))
+        self.env["BUMPNOTES_IN_PICKER"] = position
 
     def publish_notes(self):
         """Have an update with notes, as the first one."""

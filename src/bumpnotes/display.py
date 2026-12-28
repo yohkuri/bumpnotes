@@ -6,19 +6,20 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
 from bumpnotes import commands, paths
 
-# Only the picker needs these.
-lazy from bumpnotes import picker, settings
+# Not every command needs these.
+lazy from bumpnotes import layout, picker, settings
 
 _BAT = ["bat", "--language=markdown", "--style=plain"]
 # Ctrl-C ends it (-K), as it does elsewhere. A short text stays open too, and no line
-# is cut off, even if a lesskey file, which comes before LESS, says something else.
-_LESS = ["/usr/bin/less", "-R", "-K", "-+F", "-+E", "-+S"]
+# is cut off, even if a lesskey file, which comes before LESS, says something else. It
+# does not wait for a key when it does not know the terminal (-d).
+_LESS = ["/usr/bin/less", "-R", "-K", "-d", "-+E", "-+S", "-+N"]
 # Reads the options from left to right, and keeps those for the mouse. In capitals,
 # the wheel goes the other way. Names can be cut short.
 _LESS_OPTION = re.compile(
@@ -42,25 +43,42 @@ _CONTROL = re.compile(
 )
 
 
+# A heading, and the Markdown below it.
+type Block = tuple[str, str]
+
+
 def clean(text: str) -> str:
     text = re.sub(r"\r\n?", "\n", text)
     return _CONTROL.sub("", _ESCAPE_SEQUENCE.sub("", text))
 
 
-def show(text: str) -> int:
-    """Print Markdown, with colors if bat is there. Give the exit status.
+def show(blocks: Sequence[Block]) -> int:
+    """Print the blocks, with their Markdown laid out if possible. Give the exit status.
 
-    On a terminal, bat opens a pager for a longer text. The picker always needs one
-    for the full text, because it covers what was only printed.
+    On a terminal, a longer text opens in a pager. The picker always needs one for the
+    full text, because it covers what was only printed.
     """
-    text = clean(text) + "\n"
+    blocks = [(clean(heading), clean(text)) for heading, text in blocks]
     terminal = sys.stdout.isatty()
-    if picker.current_position() is not None:
-        env = _picker_environment()
-        text = _colored(text, env)
-        if terminal:
-            return _page(text, env)
-    elif terminal and shutil.which("bat"):
+    in_picker = picker.current_position() is not None
+    text = None
+    if terminal or in_picker:
+        text = layout.lay_out(blocks, _width(terminal))
+    if text is None:
+        text = "\n\n".join("\n".join(filter(None, block)) for block in blocks) + "\n"
+        if in_picker:
+            text = _colored(text)
+        elif terminal:
+            return _show_plainly(text)
+    if terminal:
+        return _page(text, always=in_picker)
+    print(text, end="")
+    return 0
+
+
+def _show_plainly(text: str) -> int:
+    """Leave the text and the paging to bat, or print it if that fails."""
+    if shutil.which("bat"):
         with suppress(OSError):
             # All lines, whatever the user has set. The rest of that applies.
             status = commands.interactive([*_BAT, "--line-range=1:"], text)
@@ -71,29 +89,36 @@ def show(text: str) -> int:
     return 0
 
 
-def _colored(text: str, env: Mapping[str, str]) -> str:
+def _width(terminal: bool) -> int:
+    if terminal:
+        width = os.get_terminal_size(sys.stdout.fileno()).columns
+    else:
+        # In the preview of fzf.
+        width = int(os.environ.get("FZF_PREVIEW_COLUMNS") or 0)
+    return width or 80
+
+
+def _colored(text: str) -> str:
     """Give the text with the colors of bat, or as it is if that fails."""
     command = [*_BAT, "--no-config", "--paging=never", "--color=always"]
-    with suppress(OSError):
-        bat = subprocess.run(
-            command,
-            input=text,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-        )
-        if bat.returncode == 0:
-            return bat.stdout
+    with suppress(OSError, subprocess.CalledProcessError):
+        return commands.filtered(command, text, _bat_environment())
     return text
 
 
-def _page(text: str, env: Mapping[str, str]) -> int:
-    """Show the text in less, until the user leaves it or closes the terminal."""
+def _page(text: str, *, always: bool) -> int:
+    """Show the text in less, until the user leaves it or closes the terminal.
+
+    Unless it is always needed, less only prints what fits on the terminal.
+    """
+    command = [*_LESS, "-+F" if always else "-F"]
     with (
         commands.leave_interrupts(),
         subprocess.Popen(
-            _LESS, stdin=subprocess.PIPE, env=env, encoding="utf-8"
+            command,
+            stdin=subprocess.PIPE,
+            env=_less_environment(),
+            encoding="utf-8",
         ) as less,
     ):
         try:
@@ -111,11 +136,11 @@ def _check_terminal() -> None:
     os.write(sys.stdout.fileno(), b"")
 
 
-def _picker_environment() -> dict[str, str]:
-    """Give the environment for bat and less in the picker.
+def _bat_environment() -> dict[str, str]:
+    """Give the environment for bat in the picker.
 
-    Of what the user has set, only the theme and the mouse apply. The rest could
-    show something else than the text, or close the pager at once.
+    Of what the user has set, only the theme applies. The rest could show something
+    else than the text.
     """
     config = os.environ.get("BAT_CONFIG_DIR")
     config = config or paths.base("XDG_CONFIG_HOME", ".config") / "bat"
@@ -128,10 +153,25 @@ def _picker_environment() -> dict[str, str]:
     for option in settings.only(["--theme", "--theme-dark", "--theme-light"], options):
         name, _, value = option.removeprefix("--").partition("=")
         env[f"BAT_{name.upper().replace('-', '_')}"] = value
-    for name, value in os.environ.items():
-        # The themes of the user are in the cache of bat.
-        if not name.startswith("BAT_") or name.startswith(("BAT_THEME", "BAT_CACHE")):
-            env[name] = value
+    # The themes of the user are in the cache.
+    return env | _without("BAT_", ("BAT_THEME", "BAT_CACHE"))
+
+
+def _less_environment() -> dict[str, str]:
+    """Give the environment for less.
+
+    Of what the user has set, only the mouse, the keys, and what less may do and store
+    apply. The rest could show something else than the text, or close the pager at once.
+    """
     mouse = " ".join(filter(None, _LESS_OPTION.findall(os.environ.get("LESS", ""))))
-    env.update(LESS=mouse, LESSOPEN="", LESSCLOSE="")
-    return env
+    env = {"LESS": mouse, "LESSCHARSET": "utf-8"}
+    return _without("LESS", ("LESSKEY", "LESSHIST", "LESSSECURE")) | env
+
+
+def _without(prefix: str, kept: tuple[str, ...]) -> dict[str, str]:
+    """Give the environment without the names that start like this, except for some."""
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(prefix) or name.startswith(kept)
+    }

@@ -1,7 +1,10 @@
 """Run other commands for what they print."""
 
+import math
 import signal
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -25,6 +28,51 @@ def run(
         errors="replace",
         timeout=timeout,
     )
+
+
+def filtered(
+    command: Sequence[str],
+    text: str,
+    env: Mapping[str, str],
+    *,
+    timeout: float = math.inf,
+    stopped: threading.Event | None = None,
+) -> str:
+    """Give what the command makes of the text. It fails if the command does.
+
+    It also fails, and ends the command, after the timeout or once it is stopped.
+    """
+    if stopped and stopped.is_set():
+        raise subprocess.TimeoutExpired(command, timeout)
+    end = time.monotonic() + timeout
+    rest = text
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+    ) as process:
+        try:
+            while True:
+                try:
+                    left = min(0.1, end - time.monotonic())
+                    output, _ = process.communicate(rest, timeout=left)
+                    break
+                except subprocess.TimeoutExpired as error:
+                    if time.monotonic() >= end or (stopped and stopped.is_set()):
+                        raise subprocess.TimeoutExpired(
+                            command, timeout, error.output
+                        ) from None
+                    # It still has what it was given at first.
+                    rest = ""
+        except BaseException:
+            process.kill()
+            raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, output)
+    return output
 
 
 def interactive(command: Sequence[str], text: str) -> int:

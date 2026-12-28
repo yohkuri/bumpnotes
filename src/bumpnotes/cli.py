@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -22,6 +23,8 @@ WORKERS = 8
 # The picker waits for it.
 OPEN_TIMEOUT = 10
 NAME_LIMIT = 60
+
+_BLANK_START = re.compile(r"\A(?:[ \t]*\n)+")
 
 
 def main() -> int:
@@ -189,7 +192,7 @@ def _fetch(arguments: argparse.Namespace) -> int:
         blocks = []
     elif run := updates.latest(runs):
         chosen = run.visible()
-        blocks = [_minute(run.time)]
+        blocks = [(_minute(run.time), "")]
     else:
         print("No updates to fetch.")
         return 0
@@ -208,9 +211,9 @@ def _fetch(arguments: argparse.Namespace) -> int:
             result = Result("not found", reason="no source")
         if result.status == "failed" or result.stale:
             status = 1
-        blocks.append(_heading(update, source, result))
+        blocks.append((_heading(update, source, result), ""))
         blocks += (_notes(release) for release in result.releases)
-    return display.show("\n\n".join(blocks)) or status
+    return display.show(blocks) or status
 
 
 def _fetch_all(keys: set[sources.Key]) -> dict[sources.Key, Result]:
@@ -323,9 +326,10 @@ def _heading(update: updates.Update, source: sources.Source, result: Result) -> 
     return f"{title}\n   {_line(outcome)}" + (f"  {url}" if url else "")
 
 
-def _notes(release: Release) -> str:
-    text = display.clean(release.text).strip() or "(no text)"
-    return f"── {_line(release.tag)}  {release.date}\n{text}"
+def _notes(release: Release) -> display.Block:
+    # Spaces in front of the first line can make it code.
+    text = _BLANK_START.sub("", display.clean(release.text)).rstrip() or "(no text)"
+    return f"── {_line(release.tag)}  {release.date}", text
 
 
 def _line(text: str) -> str:
