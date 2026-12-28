@@ -6,7 +6,11 @@ readme = "README.md"
 license = "MIT"
 # The version the checks run on. Nothing older is tested.
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "linkify-it-py>=2.2.3",
+    "markdown-it-py>=4.4.0",
+    "rich>=15.0.0",
+]
 
 [project.scripts]
 bumpnotes = "bumpnotes.cli:main"

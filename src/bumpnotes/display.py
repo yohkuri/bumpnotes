@@ -2,20 +2,15 @@
 
 import os
 import re
-import shutil
-import signal
 import subprocess
 import sys
 from collections.abc import Sequence
-from contextlib import suppress
-from pathlib import Path
 
-from bumpnotes import commands, paths
+from bumpnotes import commands
 
 # Not every command needs these.
-lazy from bumpnotes import layout, picker, settings
+lazy from bumpnotes import layout, picker
 
-_BAT = ["bat", "--language=markdown", "--style=plain"]
 # Ctrl-C ends it (-K), as it does elsewhere. A short text stays open too, and no line
 # is cut off, even if a lesskey file, which comes before LESS, says something else. It
 # does not wait for a key when it does not know the terminal (-d).
@@ -66,25 +61,8 @@ def show(blocks: Sequence[Block]) -> int:
         text = layout.lay_out(blocks, _width(terminal))
     if text is None:
         text = "\n\n".join("\n".join(filter(None, block)) for block in blocks) + "\n"
-        if in_picker:
-            text = _colored(text)
-        elif terminal:
-            return _show_plainly(text)
     if terminal:
         return _page(text, always=in_picker)
-    print(text, end="")
-    return 0
-
-
-def _show_plainly(text: str) -> int:
-    """Leave the text and the paging to bat, or print it if that fails."""
-    if shutil.which("bat"):
-        with suppress(OSError):
-            # All lines, whatever the user has set. The rest of that applies.
-            status = commands.interactive([*_BAT, "--line-range=1:"], text)
-            if status in (0, -signal.SIGINT):
-                return commands.exit_status(status)
-        # Something is wrong with bat.
     print(text, end="")
     return 0
 
@@ -96,14 +74,6 @@ def _width(terminal: bool) -> int:
         # In the preview of fzf.
         width = int(os.environ.get("FZF_PREVIEW_COLUMNS") or 0)
     return width or 80
-
-
-def _colored(text: str) -> str:
-    """Give the text with the colors of bat, or as it is if that fails."""
-    command = [*_BAT, "--no-config", "--paging=never", "--color=always"]
-    with suppress(OSError, subprocess.CalledProcessError):
-        return commands.filtered(command, text, _bat_environment())
-    return text
 
 
 def _page(text: str, *, always: bool) -> int:
@@ -136,27 +106,6 @@ def _check_terminal() -> None:
     os.write(sys.stdout.fileno(), b"")
 
 
-def _bat_environment() -> dict[str, str]:
-    """Give the environment for bat in the picker.
-
-    Of what the user has set, only the theme applies. The rest could show something
-    else than the text.
-    """
-    config = os.environ.get("BAT_CONFIG_DIR")
-    config = config or paths.base("XDG_CONFIG_HOME", ".config") / "bat"
-    path = os.environ.get("BAT_CONFIG_PATH") or Path(config) / "config"
-    # As for bat itself, this takes the place of the file.
-    options = os.environ.get("BAT_OPTS")
-    if options is None:
-        options = settings.read(path)
-    env = {}
-    for option in settings.only(["--theme", "--theme-dark", "--theme-light"], options):
-        name, _, value = option.removeprefix("--").partition("=")
-        env[f"BAT_{name.upper().replace('-', '_')}"] = value
-    # The themes of the user are in the cache.
-    return env | _without("BAT_", ("BAT_THEME", "BAT_CACHE"))
-
-
 def _less_environment() -> dict[str, str]:
     """Give the environment for less.
 
@@ -165,13 +114,9 @@ def _less_environment() -> dict[str, str]:
     """
     mouse = " ".join(filter(None, _LESS_OPTION.findall(os.environ.get("LESS", ""))))
     env = {"LESS": mouse, "LESSCHARSET": "utf-8"}
-    return _without("LESS", ("LESSKEY", "LESSHIST", "LESSSECURE")) | env
-
-
-def _without(prefix: str, kept: tuple[str, ...]) -> dict[str, str]:
-    """Give the environment without the names that start like this, except for some."""
+    kept = ("LESSKEY", "LESSHIST", "LESSSECURE")
     return {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith(prefix) or name.startswith(kept)
-    }
+        if not name.startswith("LESS") or name.startswith(kept)
+    } | env

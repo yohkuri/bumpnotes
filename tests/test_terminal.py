@@ -1,11 +1,10 @@
-"""Run bumpnotes browse with the real fzf, bat and less, on a terminal."""
+"""Run bumpnotes browse with the real fzf and less, on a terminal."""
 
 import codecs
 import os
 import pty
 import re
 import select
-import shlex
 import shutil
 import signal
 import subprocess
@@ -17,8 +16,7 @@ from typing import NamedTuple
 
 from support import COMMAND, OpenedTest, release
 
-PROGRAMS = {name: shutil.which(name) for name in ("fzf", "bat")}
-MDCAT = shutil.which("mdcat")
+FZF = shutil.which("fzf")
 UP, ENTER, CTRL_C, CTRL_O, ESCAPE = "\x1b[A", "\r", "\x03", "\x0f", "\x1b"
 
 
@@ -47,11 +45,6 @@ class TerminalTest(OpenedTest):
         super().setUp()
         self.addCleanup(self.end)
         self.env["TERM"] = "xterm-256color"
-
-    def link(self, name, path):
-        """Put the real command on PATH."""
-        assert path
-        (self.bin / name).symlink_to(path)
 
     def start(self, *arguments):
         """Run bumpnotes with these on a terminal of its own."""
@@ -123,12 +116,10 @@ class TerminalTest(OpenedTest):
         return drawn
 
 
-@unittest.skipUnless(MDCAT, "needs mdcat")
 class FetchTest(TerminalTest):
     size = (12, 80)
 
     def test_opens_the_pager_only_for_a_long_text(self):
-        self.link("mdcat", MDCAT)
         # This comes before LESS.
         self.env["LESSKEY_CONTENT"] = "#env\nLESS = -N\n"
         self.update("formula:tool", "1", "2")
@@ -150,7 +141,6 @@ class FetchTest(TerminalTest):
                     self.assertRegex(drawn, r"line 1文\s+line 2文\s+line 3文")
 
     def test_does_not_wait_when_the_terminal_is_unknown(self):
-        self.shell_command("mdcat", "/bin/cat")
         self.env["TERM"] = "unknown"
         self.update("formula:tool", "1", "2")
         self.publish([release("2", "End of two"), release("1")])
@@ -158,14 +148,12 @@ class FetchTest(TerminalTest):
         self.assertIn("End of two", self.expect_end())
 
 
-@unittest.skipUnless(all(PROGRAMS.values()), "needs fzf and bat")
+@unittest.skipUnless(FZF, "needs fzf")
 class BrowseTest(TerminalTest):
     def setUp(self):
         super().setUp()
-        for name, path in PROGRAMS.items():
-            self.link(name, path)
-        # Or bat asks the terminal for its colors, and waits for an answer.
-        self.env["BAT_THEME"] = "ansi"
+        assert FZF
+        (self.bin / "fzf").symlink_to(FZF)
         for name in ("one", "two"):
             repository = f"example/{name}"
             self.update(f"formula:{name}", "1", "2", repository=repository)
@@ -203,40 +191,28 @@ class BrowseTest(TerminalTest):
         self.expect("End of two")
         self.quit()
 
-    @unittest.skipUnless(MDCAT, "needs mdcat")
     def test_lays_out_the_notes(self):
-        self.link("mdcat", MDCAT)
-        node = release("2", "- **bold** " + "word " * 60 + "\n\nEnd of two")
+        node = release("2", "- **bold** " + "word " * 60 + "\n\n---\n\nEnd of two")
         self.publish([node, release("1")], repository="example/two")
-        self.size = (40, 300)
+        self.size = (40, 145)
         self.browse()
         preview = self.expect("End of two")
         self.press(ENTER)
         page = self.expect_page("End of two")
         # What fzf had still to draw comes before.
         page = page[page.rindex("formula:two") :]
+        widths = []
         for drawn in (preview, page):
             self.assertIn("bold", drawn)
             self.assertNotIn("**", drawn)
+            widths.append(max(map(len, re.findall("-{20,}", drawn))))
+        self.assertTrue(40 < widths[0] < 90, widths)
+        # Even if there is more space.
+        self.assertEqual(widths[1], 100)
         lines = re.sub(r"\x1b\[[0-9;]*m", "", page).split("\n")
         longest = max(len(line.rstrip()) for line in lines if "word word" in line)
-        # Even if there is more space.
         self.assertGreater(longest, 90)
         self.assertLessEqual(longest, 100)
-        self.press("q")
-        self.expect("End of two")
-        self.quit()
-
-    def test_lays_out_the_notes_for_the_preview_and_for_the_pager(self):
-        self.shell_command("mdcat", """/bin/cat > /dev/null; echo "$@" End of two""")
-        self.size = (40, 145)
-        self.browse()
-        preview = self.expect("End of two")
-        self.press(ENTER)
-        page = self.expect_page("End of two")
-        columns = [int(re.findall(r"--columns=(\d+)", s)[-1]) for s in (preview, page)]
-        self.assertTrue(40 < columns[0] < 90, columns)
-        self.assertEqual(columns[1], 100)
         self.press("q")
         self.expect("End of two")
         self.quit()
@@ -252,14 +228,10 @@ class BrowseTest(TerminalTest):
         self.quit()
 
     def test_does_not_depend_on_the_settings_of_the_user(self):
-        config = self.temp / "bat"
-        config.write_text("--list-themes\n")
         self.env["LESSOPEN"] = "|-/bin/echo other %s"
-        self.env["BAT_CONFIG_PATH"] = str(config)
         self.env["LESS"] = "-EFS +q"
         # This comes before LESS.
         self.env["LESSKEY_CONTENT"] = "#env\nLESS = -EFS\n"
-        self.env["BAT_WIDTH"] = "10"
         self.env["FZF_DEFAULT_OPTS"] = "--tac --read0 --bind=esc:ignore"
         options = self.temp / "options"
         options.write_text("--filter=one\n")
@@ -276,19 +248,6 @@ class BrowseTest(TerminalTest):
         self.press(UP)
         self.expect("End of one")
         self.quit()
-
-    def test_reads_the_full_text_without_bat(self):
-        for script in (None, "exit 1"):
-            with self.subTest(script=script):
-                (self.bin / "bat").unlink(missing_ok=True)
-                if script:
-                    self.shell_command("bat", script)
-                self.start_with_preview()
-                self.press(ENTER)
-                self.expect_page("End of two")
-                self.press("q")
-                self.expect("End of two")
-                self.quit()
 
     def test_shows_that_it_is_still_fetching(self):
         self.start_with_preview()
@@ -326,24 +285,6 @@ class BrowseTest(TerminalTest):
                 self.press(key)
                 self.expect_commands(awaited, count)
                 self.close_and_expect_nothing(hold)
-
-    def test_leaves_no_pager_behind_on_a_closed_terminal(self):
-        started = self.temp / "started"
-        assert PROGRAMS["bat"]
-        real = f'exec {shlex.quote(PROGRAMS["bat"])} "$@"'
-        script = (
-            f"[ -e {self.shell_path('hold')} ] || {real}\n"
-            f"echo > {self.shell_path('started')}; {self.held()}\n"
-        )
-        for then in (real, "exit 1"):
-            with self.subTest(then=then):
-                self.shell_command("bat", script + then)
-                started.unlink(missing_ok=True)
-                self.start_with_preview()
-                with self.hold() as hold:
-                    self.press(ENTER)
-                    self.draw(lambda _: started.exists(), "bat")
-                    self.close_and_expect_nothing(hold)
 
     def test_ends_when_only_browse_is_told_to(self):
         self.start_with_preview()

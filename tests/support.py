@@ -49,14 +49,6 @@ page = {{
 print(json.dumps({{"data": {{"repository": {{"releases": page}}}}}}))
 """
 
-SHOW = """
-import sys
-from pathlib import Path
-
-text = sys.stdin.buffer.read()
-Path({path!r}).write_bytes(" ".join(sys.argv[1:]).encode() + b"\\n" + text)
-"""
-
 
 def release(tag, text="", *, draft=False, prerelease=False):
     return {
@@ -229,12 +221,6 @@ class ReleasesTest(HistoryTest):
             return shown.decode()
         finally:
             os.close(output)
-
-    def fake_bat(self):
-        """Have bat write its arguments and its input to a file."""
-        shown = self.temp / "shown"
-        self.python_command("bat", SHOW, path=str(shown))
-        return shown
 
     def outcomes(self, *numbers, status=0):
         """Give what is said about each update."""

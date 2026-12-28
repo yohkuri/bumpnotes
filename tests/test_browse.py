@@ -8,6 +8,7 @@ import os
 import pty
 import shlex
 import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -112,7 +113,6 @@ class BrowseTest(OpenedTest):
     def setUp(self):
         super().setUp()
         self.python_command("fzf", FZF)
-        self.shell_command("bat", "/bin/cat")
         # Or less warns about it, and waits for a key.
         self.env["TERM"] = "xterm"
 
@@ -150,7 +150,7 @@ class BrowseTest(OpenedTest):
     def test_shows_the_notes_and_opens_them(self):
         self.publish_notes()
         seen = self.browse()
-        self.assertIn("━━ 1  formula:tool  1 → 2\n", seen["preview"])
+        self.assertIn("━━ 1  formula:tool  1 → 2\x1b[0m\n", seen["preview"])
         self.assertIn("\nNotes\n", seen["preview"])
         self.assertEqual(seen["ctrl-o"], ["transform", f"change-header:{KEYS}\n"])
         self.assertEqual(self.opened(), ["https://github.example/2"])
@@ -194,28 +194,6 @@ class BrowseTest(OpenedTest):
         options.write_text("--color 'light\n")
         self.env["FZF_DEFAULT_OPTS"] = "--color=dark"
         self.assertEqual(self.browse()["settings"], "--color=dark")
-
-    def test_passes_only_the_theme_to_bat(self):
-        config = self.temp / "batrc"
-        config.write_text('--theme="A B"\n--theme-dark C\n--version\n')
-        given = {
-            "BAT_CONFIG_PATH": str(config),
-            "BAT_THEME_DARK": "D",
-            "BAT_CACHE_PATH": "cache",
-            "BAT_WIDTH": "10",
-        }
-        kept = {"BAT_THEME_DARK": "D", "BAT_CACHE_PATH": "cache"}
-        self.publish_notes()
-        self.shell_command("bat", f"/usr/bin/env > {self.shell_path('env')}")
-        # With these, bat does not read its file.
-        options = {"BAT_OPTS": "--theme-light=E --paging=never"}
-        for more, theme in (
-            ({}, {"BAT_THEME": "A B"}),
-            (options, {"BAT_THEME_LIGHT": "E"}),
-        ):
-            with self.subTest(more=more), mock.patch.dict(self.env, given | more):
-                self.browse()
-                self.assertEqual(self.given_environment("BAT"), kept | theme)
 
     def test_passes_only_some_settings_to_less(self):
         also_kept = {
@@ -290,16 +268,11 @@ class BrowseTest(OpenedTest):
 
     def test_pages_only_the_full_text(self):
         self.publish_notes()
-        # Both show what bat prints.
-        self.shell_command("bat", 'echo "$@"')
         seen = self.browse()
         self.assertEqual(seen["enter"], ["execute", 0, "+refresh-preview"])
-        options = (
-            "--language=markdown --style=plain --no-config --paging=never"
-            " --color=always\n"
-        )
-        self.assertEqual(seen["preview"], FETCHING + options)
-        self.assertIn(options.strip(), seen["page"])
+        self.assertTrue(seen["preview"].startswith(FETCHING), seen["preview"])
+        self.assertTrue(seen["preview"].endswith("\nNotes\n"), seen["preview"])
+        self.assertIn("Notes", seen["page"])
         self.assertIn("(END)", seen["page"])
 
     def test_ends_the_pager_when_the_terminal_closes(self):
@@ -341,8 +314,9 @@ class BrowseTest(OpenedTest):
         before = signal.getsignal(signal.SIGINT)
         # It would not end if it had been started with the signal ignored.
         script = "kill -INT $PPID; kill -INT $$; exit 3"
-        status = commands.interactive(["/bin/sh", "-c", script], "")
-        self.assertEqual(status, -signal.SIGINT)
+        with commands.leave_interrupts():
+            result = subprocess.run(["/bin/sh", "-c", script])
+        self.assertEqual(result.returncode, -signal.SIGINT)
         self.assertIs(signal.getsignal(signal.SIGINT), before)
 
     @contextlib.contextmanager
@@ -356,16 +330,6 @@ class BrowseTest(OpenedTest):
             mock.patch.object(display, "_LESS", command),
         ):
             yield outer
-
-    def test_shows_the_preview_without_bat(self):
-        self.publish_notes()
-        # Into a pipe, bat has no part in this.
-        notes = self.fetch(1).stdout
-        self.pick()
-        for script in ("#!/bin/sh\nexit 1\n", "#!/nothing\n", "#!/bin/sh\nkill $$\n"):
-            with self.subTest(script=script):
-                self.command("bat", script)
-                self.assertEqual(self.fetch(1).stdout, notes)
 
     def test_waits_until_fzf_has_ended(self):
         self.update("formula:tool", "1", "2")
