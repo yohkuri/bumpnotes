@@ -7,6 +7,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from string import ascii_letters
+from unicodedata import category
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_block import StateBlock, reference
@@ -65,8 +66,9 @@ _WORD = re.compile(
     rf"[{_NOT_FIRST}]*+|[{_NOT_LAST}]++"
 )
 _BOUND = re.compile(rf"(?=[{_NOT_FIRST}])|(?<=[{_NOT_LAST}])")
-# The start of an address, from behind such as "https", and what can be its end.
-_SERVER = re.compile(r"://(?![._-])((?:[\w.-]|[^\x00-\x7f\s])+)")
+# The start of an address, from behind such as "https", and what can be its end. In the
+# name of the server, GitHub looks at nothing from a second character outside ASCII.
+_SERVER = re.compile(r"://((?:[a-zA-Z0-9]|[^\x00-\x7f])[\w.-]*)", re.ASCII)
 _EDGE = re.compile(r"[\s<\[\]]")
 # On what comes from the text, and not from rich.
 _TEXT = Style(meta={"text": True})
@@ -219,11 +221,12 @@ def _address(state: StateInline, silent: bool) -> bool:
     source = state.src
     server = _SERVER.match(source, state.pos, state.posMax)
     # One more, because it could be a part of another word.
-    word = re.search(r"[a-z]*$", source[max(state.pos - 6, 0) : state.pos], re.I)
+    word = re.search(r"[a-zA-Z]*$", source[max(state.pos - 6, 0) : state.pos])
     scheme = word[0] if word else ""
     if (
         state.linkLevel
         or not server
+        or category(server[1][0]).startswith("P")
         or scheme.lower() not in ("http", "https", "ftp")
         or not state.pending.endswith(scheme)
     ):
