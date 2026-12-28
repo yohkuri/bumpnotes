@@ -38,7 +38,7 @@ _CONTROL = re.compile(
 )
 
 
-# A heading, and the Markdown below it.
+# A heading, and the Markdown below it as it was written, or nothing.
 type Block = tuple[str, str]
 
 
@@ -48,19 +48,21 @@ def clean(text: str) -> str:
 
 
 def show(blocks: Sequence[Block]) -> int:
-    """Print the blocks, with their Markdown laid out if possible. Give the exit status.
+    """Print the blocks, laid out if somebody looks at them. Give the exit status.
 
     On a terminal, a longer text opens in a pager. The picker always needs one for the
     full text, because it covers what was only printed.
     """
-    blocks = [(clean(heading), clean(text)) for heading, text in blocks]
+    blocks = [(clean(heading), text) for heading, text in blocks]
     terminal = sys.stdout.isatty()
     in_picker = picker.current_position() is not None
-    text = None
     if terminal or in_picker:
         text = layout.lay_out(blocks, _width(terminal))
-    if text is None:
-        text = "\n\n".join("\n".join(filter(None, block)) for block in blocks) + "\n"
+    else:
+        parts = (
+            "\n".join(filter(None, (heading, clean(text)))) for heading, text in blocks
+        )
+        text = "\n\n".join(parts) + "\n"
     if terminal:
         return _page(text, always=in_picker)
     print(text, end="")

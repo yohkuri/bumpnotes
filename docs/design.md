@@ -284,25 +284,29 @@ the parsed text instead:
   block without an end, does not change the next. The headings of `bumpnotes`
   are not Markdown, and are shown in reverse to stand out from those of the
   notes.
-- The text is as wide as the preview or the terminal, but not over 100 columns.
-  No line is longer than that, so that long names, addresses and lines of code
-  are broken.
+- The notes are as wide as the preview or the terminal, but not over 100 columns.
+  None of their lines is longer than that, so that long names, addresses and
+  lines of code are broken. The headings of `bumpnotes` can be longer.
 - The lines of a paragraph stay apart, as they do on GitHub.
 - `rich` only breaks lines at spaces, which leaves a large gap in front of a
   long text in Chinese or Japanese. In paragraphs and headings, those lines are
   also broken between its characters, but not in front of a mark such as `、`.
 - Addresses in the text become links as well, so that each part of one that is
   broken still opens all of it.
-- Images are not loaded. Their description is shown, with a link to them. Other
-  HTML than comments stays as it is.
-- The colors are those of the terminal, and there is nothing to set.
-- `rich` leaves out what has no space left. A table with too many columns is
-  shown as its rows instead, and where lists or quotes are nested too deeply,
-  nothing is laid out.
-- More than a million characters are not laid out either, and neither are links
-  that would become so long, because each of their lines has the whole address.
-  Ordinary text of that length takes about a second. The longest release that
-  GitHub allows can take up to about five, but only if it is made for that.
+- A link without a text shows its address, and so does one that is too long for
+  a terminal.
+- Images are not loaded. Their description is shown, with a link to them. HTML
+  is shown as it is written, other than the comments at the start.
+- The colors are those of the terminal, and there is nothing to set. `NO_COLOR`
+  turns them off.
+- `rich` leaves out what has no space left, such as in many lists within each
+  other. If any character of a release is missing in what it gives, or if it
+  fails, that release is shown as its Markdown. A table with too many columns is
+  shown as its rows.
+- What is laid out can have a million characters together, with the addresses of
+  the links in each of their lines. After that, releases are shown as their
+  Markdown. Ordinary text of that length takes one or two seconds, and so does
+  the longest release that GitHub allows, whatever is in it.
 - `fetch` on its own opens `less` as `browse` does, but only for what `less`
   cannot show at once.
 
@@ -314,7 +318,7 @@ harder to read, and Ctrl-O opens the page:
 - What is broken over several lines is copied with those line ends.
 - Formulas are shown with their `$`, and what is in them as other text:
   `$a*b*c$` loses both `*`.
-- A footnote of a single word is taken for the address of a link, and not shown.
+- Cells that a row of a table has too many are not shown. GitHub does the same.
 - Tabs become spaces, and spaces at the end of a line of code are left out.
 - In a table, lines in Chinese or Japanese are only broken at spaces.
 
@@ -329,9 +333,10 @@ messages that other commands give.
 
 - Control characters, terminal escape sequences and characters that change the
   direction of the text are removed before display, whether it goes to a
-  terminal, a pager or a pipe. When the text is laid out, this also goes for
-  those that were written as a reference, such as `&#8238;`. Only links to web
-  pages become links.
+  terminal, a pager or a pipe. When the text is laid out, that is done after it
+  is parsed, because it could become something else without them. It also goes
+  for those that were written as a reference, such as `&#8238;`. Only links to
+  web pages become links.
 - What has to stay on one line, such as a version, is put on one.
 - As the link of an update, only a valid `https` one is shown and opened, and
   none with characters that would be removed. Instead of any other link to a

@@ -367,8 +367,7 @@ class BrowseTest(TerminalTest):
         self.expect("0/2")
         self.press(CTRL_O)
         # Without a match, nothing is wrong. What was drawn until then does not count.
-        end = time.monotonic() + 0.5
-        self.draw(lambda _: time.monotonic() >= end, "time")
+        self.expect("esc: quit")
         # All of it is drawn again.
         termios.tcsetwinsize(self.terminal, (39, 170))
         self.process.send_signal(signal.SIGWINCH)

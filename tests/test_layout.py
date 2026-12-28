@@ -1,5 +1,6 @@
 """Lay out Markdown as bumpnotes fetch does."""
 
+import os
 import re
 import time
 import unittest
@@ -38,9 +39,14 @@ class FetchTest(ReleasesTest):
 
 
 class LayoutTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ))
+        # Rich takes over how wide characters are from the second one.
+        for name in ("NO_COLOR", "UNICODE_VERSION"):
+            os.environ.pop(name, None)
+
     def lay_out(self, text, width=80):
         shown = layout.lay_out([("Title", text)], width)
-        assert shown
         return shown.partition("\n\n")[2].removesuffix("\n")
 
     def plain(self, text, width=80):
@@ -50,7 +56,7 @@ class LayoutTest(unittest.TestCase):
         )
 
     def links(self, text, width=80):
-        return re.findall(r"\x1b\]8;[^;]*;(.+?)\x1b\\", self.lay_out(text, width))
+        return re.findall(r"\x1b\]8;[^;]*;([^\x1b]+)\x1b\\", self.lay_out(text, width))
 
     def test_shows_what_github_does(self):
         for text, shown in (
@@ -62,6 +68,13 @@ class LayoutTest(unittest.TestCase):
             ("    a\n      b", "a\n  b"),
             ("# a\n\n## b ~~c~~", "a\n\nb c"),
             ("a <b>*c*</b>", "a <b>c</b>"),
+            ("<pre>\n# a\n- *b*\n</pre>\n\n*c*", "<pre>\n# a\n- *b*\n</pre>\n\nc"),
+            ("a\n~~~\n\nb\n\n\n~~~\nc", "a\n\n\nb\n\n\n\nc"),
+            ("~a~ ~~~b~~~ ~/c", "a ~~~b~~~ ~/c"),
+            ("a[^1]\n\n[^1]: b", "a[^1]\n\n[^1]: b"),
+            ("[a]\n\n[a]: /b", "a"),
+            # The sign is removed, but was there for GitHub.
+            ("-\u200e--\nOne", "---\nOne"),
             ("<!-- a\nb -->\n\nNotes", "Notes"),
             ("<!-- a -->", "(no text)"),
             ("a\n|b|c|\n|-|-|\n|d|e|", "a\n\nb  c\n────\nd  e"),
@@ -77,6 +90,25 @@ class LayoutTest(unittest.TestCase):
         shown = self.lay_out("```py\ndef a(): return 'b'  # c\n```")
         self.assertIn("\x1b[", shown)
         self.assertNotRegex(shown, r"\x1b\[[0-9;]*[34]8;")
+        for name in (" py", "\tpy a", "py\ta"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.lay_out(f"```{name}\ndef a(): return 'b'  # c\n```"), shown
+                )
+
+    def test_does_not_depend_on_the_environment(self):
+        text = "a `b`\n\n---"
+        shown = self.lay_out(text, 35)
+        for name, value in (
+            ("TERM", "dumb"),
+            ("TERM", "unknown"),
+            ("LINES", "²"),
+            ("COLUMNS", "9"),
+        ):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(self.lay_out(text, 35), shown)
+        with mock.patch.dict(os.environ, NO_COLOR="1"):
+            self.assertEqual(self.lay_out("**a** `b`"), "\x1b[1ma\x1b[0m b")
 
     def test_breaks_lines_between_wide_characters(self):
         for text, shown in (
@@ -91,11 +123,22 @@ class LayoutTest(unittest.TestCase):
             ("## 日本語日本語", "日本語日本\n語"),
             ("- 日本語日本語\n  日", " • 日本語\n   日本語\n   日"),
             ("日日日日日\n\n日", "日日日日日\n\n日"),
+            ("ああああか\u3099、次", "ああああ\nか\u3099、次"),
+            ("123456789ｶﾞ次", "123456789\nｶﾞ次"),
+            ("1234567890、日", "123456789\n0、日"),
+            ("123456789(日)", "123456789\n(日)"),
+            ("😀" * 6 + "日本、テスト", "😀😀😀😀😀\n😀日本、テ\nスト"),
+            ("a\t日本語", "a       日\n本語"),
             # These have spaces.
             ("🔧 한국어 한국어", "🔧 한국어\n한국어"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text, 10), shown)
+
+        # Not even a character fits, or no other one can be the first.
+        for text in ("日本", ",,,,"):
+            with self.subTest(text=text):
+                self.assertEqual("".join(self.plain(text, 1).split()), text)
 
     def test_links_only_to_web_pages(self):
         for text, shown, links in (
@@ -109,11 +152,24 @@ class LayoutTest(unittest.TestCase):
                 "a",
                 ["https://c.example"],
             ),
-            (f"[a](https://a.example/{'b' * 3000})", "a", []),
+            ("[](https://a.example)", "https://a.example", ["https://a.example"]),
+            (
+                "[ ](https://a.example)",
+                " https://a.example",
+                ["https://a.example"] * 2,
+            ),
+            ("[a]( https://a.example/b 'c')", "a", ["https://a.example/b"]),
+            ("![**a** &amp; `b`\nc](d.png)", "a & b c", []),
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.plain(text), shown)
                 self.assertEqual(self.links(text), links)
+        address = f"https://a.example/{'b' * 3000}"
+        for text, start in ((f"[a]({address})", f"a({address})"), (address, address)):
+            self.assertIn(start, self.plain(text).replace("\n", "").replace(" ", ""))
+            self.assertEqual(self.links(text), [])
+        text = "[<https://a.example> b](https://b.example) c"
+        self.assertRegex(self.lay_out(text), r"b\x1b\[0m\x1b\]8;;\x1b\\ c$")
         links = self.links("[one two three four](https://a.example)", 8)
         self.assertEqual(links, ["https://a.example"] * 3)
 
@@ -128,6 +184,15 @@ class LayoutTest(unittest.TestCase):
                     self.assertIn(address, self.plain(text))
                     (link,) = self.links(text)
                     self.assertEqual(link.lower(), address.lower())
+        address = "https://a.example/b"
+        for text in (
+            f"~~{address}~~",
+            f"_{address}_",
+            f"{address}_ c",
+            f"({address}).",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.links(text), [address])
         # Each part of one that takes several lines has all of it.
         address = "https://a.example/" + "b" * 20
         self.assertEqual(self.links(address, 15), [address] * 3)
@@ -162,21 +227,59 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("x | x", self.plain(f"{head}\n{'|' + '-|' * 40}", 30))
         deep = "".join(f"{'  ' * level}- a\n" for level in range(12))
         self.assertEqual(self.plain(deep).count("a"), 12)
-        self.assertIsNone(layout.lay_out([("Title", deep)], 40))
-        self.assertIsNone(layout.lay_out([("Title", "> " * 200 + "a")], 100))
+
+    def test_shows_what_it_cannot_lay_out_as_it_is(self):
+        directives = "".join(f"{' ' * level}.. code:: rst\n\n" for level in range(300))
+        for text, width in (
+            ("".join(f"{'  ' * level}- a\n" for level in range(30)) + "\n*b*", 40),
+            ("> " * 200 + "*a*", 100),
+            ("> " * 5000 + "*a*", 100),
+            ("> > > > *a*", 15),
+            ("1234567. *唯*", 10),
+            (f"*a*\n```rst\n{directives}{' ' * 300}b\n```", 80),
+        ):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(self.lay_out(text, width), text)
+        # Only that one.
+        blocks = [("Title", "> > > > *a\u202e*"), ("Title", "*a*")]
+        shown = layout.lay_out(blocks, 15)
+        self.assertIn("\n> > > > *a*\n", shown)
+        self.assertTrue(shown.endswith("\n\x1b[3ma\x1b[0m\n"), shown)
+        # The table does not need as much.
+        self.assertEqual(self.plain("|a|\n|-|\n|b|", 14), "a\n─\nb")
 
     def test_does_not_lay_out_too_much(self):
-        with mock.patch.object(layout, "LIMIT", 40):
-            self.assertIsNotNone(layout.lay_out([("Title", "a" * 40)], 80))
-            self.assertIsNone(layout.lay_out([("Title", "a" * 39), ("", "bc")], 80))
-            text = "[a]: https://a.example\n\n[a] [a]"
-            self.assertIsNotNone(layout.lay_out([("Title", text)], 80))
-            self.assertIsNone(layout.lay_out([("Title", f"{text} [a]")], 80))
+        for limit, texts, laid_out in (
+            (12, ["*a*"], [True]),
+            (2, ["*a*"], [False]),
+            # What is made of them counts, each time that it is shown.
+            (12, ["*a*", "*b*"], [True, False]),
+            (12, ["*a*", "*a*"], [True, False]),
+            (18, ["*a*", "*a*"], [True, True]),
+            # So do the addresses of links.
+            (100, ["[*a*](https://a.example)"], [True]),
+            (40, ["[*a*](https://a.example)"], [False]),
+        ):
+            with (
+                self.subTest(limit=limit, texts=texts),
+                mock.patch.object(layout, "LIMIT", limit),
+            ):
+                shown = layout.lay_out([("Title", text) for text in texts], 80)
+                parts = shown.removesuffix("\n").split("\n\n")[1::2]
+                pairs = zip(parts, texts, strict=True)
+                self.assertEqual([part != text for part, text in pairs], laid_out)
+        # Nearly each letter has the whole address.
+        text = f"[{'*a* b ' * 2000}](https://a.example/{'c' * 2000})"
+        self.assertEqual(self.lay_out(text), text)
 
     def test_does_not_take_long(self):
         begin = time.process_time()
-        for repeated in ("*a ", "`a", "[", "- - a\n", "a\n", "|a", "<!--"):
+        for repeated in (
+            *("*a ", "`a", "[", "- - a\n", "a\n", "|a", "<!--", "&nbsp;", "(", "a("),
+            *("a", "日", "（", "、"),
+        ):
             layout.lay_out([("Title", repeated * 5000)], 80)
+        layout.lay_out([("Title", f"`{' ' * 50_000}`")], 80)
         self.assertLess(time.process_time() - begin, 10)
 
 
