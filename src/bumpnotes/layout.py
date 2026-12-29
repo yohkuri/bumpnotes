@@ -11,6 +11,7 @@ from html.entities import html5
 from itertools import chain
 from string import ascii_letters
 from types import SimpleNamespace
+from typing import Any
 from unicodedata import category
 from urllib.parse import quote
 
@@ -140,9 +141,11 @@ class _TooLong(BaseException):
     """Not one that a library would catch."""
 
 
-class _Parser(MarkdownIt):
-    def __init__(self, *args, **options) -> None:
-        super().__init__(*args, **options)
+class Parser(MarkdownIt):
+    def __init__(self, options: dict[str, Any]) -> None:
+        # What is deeper would be left out. Python gives up long before.
+        super().__init__("commonmark", {"maxNesting": sys.maxsize} | options)
+        self.block.ruler.at("reference", _reference)
         self.helpers = SimpleNamespace(**vars(helpers))
         self.helpers.parseLinkDestination = _destination
 
@@ -339,12 +342,9 @@ def _lay_out(text: str, width: int) -> str | None:
 def _parser() -> MarkdownIt:
     options = {
         "html": True,
-        # What is deeper would be left out. Python gives up long before.
-        "maxNesting": sys.maxsize,
         "strikethrough_single_tilde": True,
     }
-    parser = _Parser("commonmark", options)
-    parser.block.ruler.at("reference", _reference)
+    parser = Parser(options)
     # With what each of them can end.
     for name, rule, others in (
         ("table", _table, ["paragraph", "reference"]),

@@ -68,6 +68,7 @@ class AmbiguousError(Exception):
 @dataclass
 class Release:
     tag: str
+    # Empty if it is not known.
     date: str
     url: str
     # As it was written, so it has to be cleaned before it is shown.
@@ -142,18 +143,30 @@ def select(nodes: list[Node], old: str, new: str) -> list[Node]:
     prefix = _find_prefix(nodes, new)
     if prefix is None:
         return []
+    entries = [
+        (version, node["isPrerelease"], node)
+        for node in nodes
+        if (version := _version(node["tagName"], prefix))
+    ]
+    return choose(entries, old, new)
+
+
+def choose[T](entries: list[tuple[str, bool, T]], old: str, new: str) -> list[T]:
+    """Choose what has a version in the range, newest first.
+
+    Each entry has its version, and whether it is known to be a prerelease. The new
+    version has to be there.
+    """
     old, new = without_v(old), without_v(new)
     candidates = []
-    for node in nodes:
-        version = _version(node["tagName"], prefix)
-        if version:
-            # Different spellings can have the same key, so the key alone does
-            # not tell that this is the new version.
-            is_new = version == new
-            key = sort_key(version)
-            # Not every project sets the flag on GitHub.
-            prerelease = node["isPrerelease"] or is_prerelease(key)
-            candidates.append((is_new, key, prerelease, node))
+    for version, is_marked, node in entries:
+        # Different spellings can have the same key, so the key alone does
+        # not tell that this is the new version.
+        is_new = version == new
+        key = sort_key(version)
+        # Not every project sets the flag on GitHub.
+        prerelease = is_marked or is_prerelease(key)
+        candidates.append((is_new, key, prerelease, node))
     with_prereleases = any(
         is_new and prerelease for is_new, _, prerelease, _ in candidates
     )
@@ -234,10 +247,16 @@ def _version(tag: str, prefix: str) -> str:
 
 def _page(repository: str, cursor: str | None) -> dict[str, Any]:
     owner, _, name = repository.partition("/")
-    command = ["gh", "api", "--hostname=github.com", "graphql", "-f", f"query={_QUERY}"]
-    command += ["-f", f"owner={owner}", "-f", f"name={name}"]
+    arguments = ["graphql", "-f", f"query={_QUERY}"]
+    arguments += ["-f", f"owner={owner}", "-f", f"name={name}"]
     if cursor:
-        command += ["-f", f"after={cursor}"]
+        arguments += ["-f", f"after={cursor}"]
+    return json.loads(ask(arguments))["data"]["repository"]["releases"]
+
+
+def ask(arguments: list[str]) -> str:
+    """Give the answer of GitHub."""
+    command = ["gh", "api", "--hostname=github.com", *arguments]
     try:
         result = commands.run(command, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as error:
@@ -249,4 +268,4 @@ def _page(repository: str, cursor: str | None) -> dict[str, Any]:
             "gh", result.returncode
         )
         raise FetchError(detail)
-    return json.loads(result.stdout)["data"]["repository"]["releases"]
+    return result.stdout
