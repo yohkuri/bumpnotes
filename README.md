@@ -56,6 +56,10 @@ add its repository, or a page to link to, to `~/.config/bumpnotes/sources.toml`:
 "mise:npm:tool" = "https://tool.example/changelog"
 ```
 
+The page of a Markdown file on GitHub, such as
+`https://github.com/owner/repository/blob/main/CHANGELOG.md`, is not only linked
+to: the notes are read from it.
+
 [docs/design.md](docs/design.md) explains how they are meant to work.
 
 ## Development

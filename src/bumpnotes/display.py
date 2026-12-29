@@ -47,6 +47,11 @@ def clean(text: str) -> str:
     return _CONTROL.sub("", _ESCAPE_SEQUENCE.sub("", text))
 
 
+def one_line(text: str) -> str:
+    """Clean what has to stay on one line, and within one field of a row."""
+    return " ".join(clean(text).split())
+
+
 def show(blocks: Sequence[Block]) -> int:
     """Print the blocks, laid out if somebody looks at them. Give the exit status.
 

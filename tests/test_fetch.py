@@ -464,11 +464,10 @@ class FetchTest(ReleasesTest):
     def test_uses_the_own_sources(self):
         self.update("mise:npm:@example/tool@latest", "1", "2", repository=None)
         self.publish([release("2"), release("1")], repository="example/other")
-        path = self.temp / "config" / "bumpnotes" / "sources.toml"
-        path.parent.mkdir(parents=True)
-        path.write_text('"mise:npm:@example/tool" = "example/other"\n')
+        name = "mise:npm:@example/tool"
+        path = self.set_sources({name: "example/other"})
         self.assertTrue(self.outcome().startswith("1 release  "))
-        path.write_text('"mise:npm:@example/tool" = "https://v{version}.tool.example"')
+        self.set_sources({name: "https://v{version}.tool.example"})
         self.assertEqual(self.outcome(), "link only  https://v2.tool.example")
         for text in (
             '"mise:tool" = "https://{name}.example"',

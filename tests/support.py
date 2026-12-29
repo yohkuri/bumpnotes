@@ -27,13 +27,26 @@ from pathlib import Path
 temp = Path({temp!r})
 if "--hostname=github.com" not in sys.argv:
     sys.exit("no host")
+if sys.argv[1] != "api":
+    sys.exit("no request")
+def log(line):
+    with (temp / "calls").open("a") as calls:
+        calls.write(f"{{line}}\\n")
+if sys.argv[3].startswith("repos/"):
+    log(sys.argv[3])
+    if sys.argv[4:] != ["--header=Accept: application/vnd.github.raw"]:
+        sys.exit("no raw file")
+    text = json.loads((temp / "changelogs.json").read_text()).get(sys.argv[3])
+    if text is None:
+        sys.exit("gh: Not Found (HTTP 404)")
+    sys.stdout.buffer.write(text.encode())
+    sys.exit()
 fields = dict(word.split("=", 1) for word in sys.argv if "=" in word)
 repository = fields["owner"] + "/" + fields["name"]
 number = int(fields.get("after", 0))
 pages = json.loads((temp / "pages.json").read_text())[repository]
 # After reading the pages, so that a test can now change them.
-with (temp / "calls").open("a") as calls:
-    calls.write(f"{{repository}} {{number}}\\n")
+log(f"{{repository}} {{number}}")
 while (temp / "hold").exists():
     time.sleep(0.01)
 if pages[number] == "interrupt":
@@ -166,6 +179,7 @@ class ReleasesTest(HistoryTest):
         self.env["XDG_CONFIG_HOME"] = str(self.temp / "config")
         self.items = {}
         self.pages = {}
+        self.changelogs = {}
 
     def install(self, name, version, **item):
         """Have this installed in the next record."""
@@ -184,6 +198,27 @@ class ReleasesTest(HistoryTest):
     def publish(self, *pages, repository="example/tool"):
         self.pages[repository] = pages
         (self.temp / "pages.json").write_text(json.dumps(self.pages))
+
+    def publish_changelog(
+        self, text, file="CHANGELOG.md?ref=main", *, repository="example/tool"
+    ):
+        """Have a file with this text, or none, and give the call that asks for it."""
+        call = f"repos/{repository}/contents/{file}"
+        self.changelogs[call] = text
+        (self.temp / "changelogs.json").write_text(json.dumps(self.changelogs))
+        return call
+
+    def set_sources(self, sources):
+        """Set the user's own sources."""
+        path = self.temp / "config" / "bumpnotes" / "sources.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # In TOML, there are no halves of surrogate pairs.
+        lines = [
+            " = ".join(json.dumps(text, ensure_ascii=False) for text in source)
+            for source in sources.items()
+        ]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
 
     def pick(self):
         """Have the commands run as in the picker."""

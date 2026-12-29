@@ -10,6 +10,7 @@ from pathlib import Path
 from bumpnotes import checked, locks, paths, releases
 from bumpnotes.releases import Release, Result
 from bumpnotes.sources import Key
+lazy from bumpnotes import changelogs
 
 # To be raised as well when other releases would be chosen than before.
 FORMAT = 3
@@ -37,7 +38,8 @@ def fetch(key: Key) -> Result:
             lifetime = LIFETIME if before.releases else NOT_FOUND_LIFETIME
             if timedelta(0) <= now - time < lifetime:
                 return before
-        result = releases.fetch(*key)
+        source = changelogs if changelogs.is_file(key[0]) else releases
+        result = source.fetch(*key)
         if result.status == "failed":
             if before and before.releases:
                 return replace(before, reason=result.reason, stale=time)

@@ -153,7 +153,7 @@ def _list(arguments: argparse.Namespace) -> int:
         shown = run.visible(dependencies=arguments.all)
         rows = []
         for update in shown:
-            source, _, name = _line(update.name).partition(":")
+            source, _, name = display.one_line(update.name).partition(":")
             rows.append((update.number, source, name, _change(update)))
             digits = max(digits, len(str(update.number)))
             width = max(width, len(name))
@@ -185,7 +185,7 @@ def _list(arguments: argparse.Namespace) -> int:
 
 def _names(items: list[str]) -> str:
     """Name the first items, without their kind, and count the rest."""
-    names = [_line(item).partition(":")[2] for item in items[:NAMED]]
+    names = [display.one_line(item).partition(":")[2] for item in items[:NAMED]]
     if (more := len(items) - NAMED) > 0:
         names.append(f"and {more} more")
     return ", ".join(names)
@@ -246,7 +246,7 @@ def _open(arguments: argparse.Namespace) -> int:
     status = 0
     for update in updates.find(runs, arguments.numbers):
         source = sources.find(own, update)
-        name = _line(update.name)
+        name = display.one_line(update.name)
         url = _url(source, cache.peek(source.key) if source.key else None)
         if url:
             pages.setdefault(url, []).append(name)
@@ -281,7 +281,7 @@ def _open_page(url: str) -> tuple[int, str] | None:
         return 1, str(error)
     if opened.returncode == 0:
         return None
-    reason = _line(opened.stderr)
+    reason = display.one_line(opened.stderr)
     return (
         commands.exit_status(opened.returncode),
         reason or commands.status_message("open", opened.returncode),
@@ -294,7 +294,9 @@ def _browse(arguments: argparse.Namespace) -> int:
     for run in runs:
         if shown := run.visible(dependencies=arguments.all):
             minute = _minute(run.time)
-            chosen.extend((minute, _line(update.name), update) for update in shown)
+            chosen.extend(
+                (minute, display.one_line(update.name), update) for update in shown
+            )
     if not chosen:
         if any(run.updates for run in runs):
             print("Only dependencies were updated so far. Add --all to see them.")
@@ -324,7 +326,7 @@ def _url(source: sources.Source, result: Result | None) -> str | None:
 
 
 def _heading(update: updates.Update, source: sources.Source, result: Result) -> str:
-    title = f"━━ {update.number}  {_line(update.name)}  {_change(update)}"
+    title = f"━━ {update.number}  {display.one_line(update.name)}  {_change(update)}"
     if result.releases:
         notes = ["partial"] if result.status == "partial" else []
         if result.stale:
@@ -337,7 +339,7 @@ def _heading(update: updates.Update, source: sources.Source, result: Result) -> 
     else:
         outcome = result.status + (f" ({result.reason})" if result.reason else "")
     url = _url(source, result)
-    return f"{title}\n   {_line(outcome)}" + (f"  {url}" if url else "")
+    return f"{title}\n   {display.one_line(outcome)}" + (f"  {url}" if url else "")
 
 
 def _notes(release: Release) -> display.Block:
@@ -345,12 +347,8 @@ def _notes(release: Release) -> display.Block:
     text = _BLANK_START.sub("", re.sub(r"\r\n?", "\n", release.text)).rstrip("\n")
     if not display.clean(text).strip():
         text = "(no text)"
-    return f"── {_line(release.tag)}  {release.date}", text
-
-
-def _line(text: str) -> str:
-    """Clean what has to stay on one line, and within one field of a row."""
-    return " ".join(display.clean(text).split())
+    heading = f"── {display.one_line(release.tag)}"
+    return heading + (f"  {release.date}" if release.date else ""), text
 
 
 def _count(count: int, noun: str) -> str:
@@ -367,7 +365,7 @@ def _change(update: updates.Update) -> str:
     def text(item: Item) -> str:
         build = item["build"] if update.build_only else None
         version = item["version"]
-        return _line(f"{version} ({build})" if build else version)
+        return display.one_line(f"{version} ({build})" if build else version)
 
     notes = []
     if update.kind == "downgrade":

@@ -15,8 +15,8 @@ summaries.
 
 ## Implementation
 
-- Python, with the standard library, except for laying out the notes. That takes
-  `rich`, `markdown-it-py` and `pygments`.
+- Python, with the standard library, except for laying out the notes and reading
+  a changelog. Those take `rich`, `markdown-it-py` and `pygments`.
 - `gh` and `fzf` are called as external commands. Only `browse` needs `fzf`, and
   `list` and `fetch` do the same without it.
 - Installed with `uv tool install`, on a Python that uv manages. A Python from
@@ -48,6 +48,13 @@ its name without the requested version:
 "formula:tool" = "owner/repository"
 "mise:npm:@scope/tool" = "https://tool.example/changelog/{version}"
 ```
+
+A page that is a Markdown file on GitHub, such as
+`https://github.com/owner/repository/blob/main/CHANGELOG.md`, is read as a
+[changelog](#reading-a-changelog). What follows `blob/` is the branch or tag, up
+to the next `/`, so a branch with a `/` in its name does not work. With a `#` or
+a `?` at the end, or with `.` or `..` between two `/`, also when it is encoded,
+the page is only linked to.
 
 ## Recording
 
@@ -189,13 +196,13 @@ The result is one of these, with a link wherever one is known:
 | Result | Meaning |
 | --- | --- |
 | fetched | All the releases in the range |
-| partial | The limit was reached first, so some can be missing |
-| not found | No release of the new version, or no way to tell which it is |
-| failed | `gh` failed; the exit status is 1, after showing the rest |
+| partial | Some can be missing: the limit or the end of a changelog came first, or a changelog has a gap |
+| not found | No notes for the new version, or no way to tell which they are |
+| failed | `gh` failed, or a changelog is too much to read; the exit status is 1, after showing the rest |
 | link only | Nothing was fetched |
 
 Downgrades get only a link, and so do updates in which only the build number
-differs, and everything whose source is a page.
+differs, and everything whose source is a page other than a changelog.
 
 Fetched and partial results are kept for a day, because release notes are still
 edited after they are published. When fetching them again fails, the old ones
@@ -214,13 +221,69 @@ or at least emptied where the directory does not allow that. Otherwise, it would
 come back later. The files are readable only by the user, because a repository
 can be private.
 
-The cache goes by the repository and the versions, not by the number of the
-update. It holds the text as it was written, so that a change to how text is
-cleaned also reaches what was fetched before. A file is fetched again when its
-checksum tells that it is damaged, or when it is for another repository or other
-versions than its name says. One in an older format is not used either, not even
-when GitHub cannot be reached: the format also changes when other releases would
-be chosen than before.
+The cache goes by the repository or the changelog and the versions, not by the
+number of the update. It holds the text as it was written, so that a change to
+how text is cleaned also reaches what was fetched before. A file is fetched
+again when its checksum tells that it is damaged, or when it is for another
+repository or other versions than its name says. One in an older format is not
+used either, not even when GitHub cannot be reached: the format also changes
+when other releases would be chosen than before.
+
+### Reading a changelog
+
+The file is fetched with `gh api` as well, and its headings are found with
+`markdown-it-py`, which also lays out the notes. The libraries and commands that
+read changelogs were tried on the files of 28 projects first. Most of them expect
+one format, or the same level for the heading of every version. Some projects
+give a patch release a lower heading than the others.
+
+- A version starts at a heading that has it, of any level. The version needs a
+  dot: any other number could be something else. A heading for several, such as
+  `1.2.x`, `1.1-1.3` or `1.1 – 1.3`, is not one either, but `1.2, 1.1` counts as
+  the first.
+- `1.2 RC1`, `Beta 1.2` and `1.2 (unreleased)` are not `1.2`, and neither is
+  `1.2 (a name) (unreleased)`. With a colon and more words, `1.2: Beta support`
+  is, but `1.2 Beta support` is not, because it could be either.
+- At most one word can come before the version, such as `Version`, and it has to
+  be the same as for the new version. Other headings with a version are a part of
+  the notes, such as `Upgrading to 1.2`.
+- Below a heading for another version, or for what is `Unreleased`, one with
+  another word before the version is about something else. One that goes on in
+  words, such as `1.1: regressions`, is a part of the notes there, unless it is
+  for a patch release, such as `2.0.1: a fix` below `2.0`.
+- When the new version is left with several names, or with and without one, none
+  is chosen.
+- A version ends at the next one, at a heading of a higher level, or at one of
+  the same level that has a digit in it or is for what is `Unreleased`, because
+  that could be a version that is written in another way. Other headings of the
+  same level are a part of the notes: some projects have `New Contributors` or
+  `Bug Fixes` there. One of a lower level only ends it if there is nothing in it
+  but versions and dates, such as `1.1.x`, `1.1 RC1` or `Unreleased`. Words such
+  as `Release` and `stable` can be there too, and so can the word before the
+  version that it is below.
+- The versions are chosen as they are for releases. A prerelease is known by its
+  version only. What is there twice is shown once.
+- The result is partial when the file has neither the old version nor an older
+  one, or when there is a heading between the versions in the range that would end
+  one but is not one, other than `Unreleased`. Some projects move older versions
+  to another file, and leave a heading such as `1.1.x`.
+- The date is taken from the heading, if it is written like `2026-01-02` behind
+  the version.
+- The addresses of links are often together at the end of the file. Those that
+  the notes of a version use are added to them as they are written, and those at
+  the end of the notes that they do not use are left out. When the notes have
+  another address for the same name, the one that counts in the whole file comes
+  first. So do all of them when the notes end within a block that is not closed,
+  such as code, because they would become a part of it.
+- Some text makes the parser go through all of it again and again. Nothing else
+  would stop it, because the limit for laying out does not work while fetching
+  several at once, so it looks at the time itself, again and again and at the end.
+  A file that takes more than five seconds is a failure, and so is one with more
+  than five million characters, or whose notes would have more than that with the
+  addresses.
+
+When no heading has the new version, such as in a project that does not use
+headings for its versions, it is not found, and the page is linked to.
 
 ## Browsing
 
@@ -272,12 +335,12 @@ which one failed. When `open` does not answer, the rest are not tried.
 On a terminal and in `browse`, `rich` lays out the Markdown. Into a pipe or a
 file, it always goes as it is.
 
-This is the only part with dependencies. Commands that lay out Markdown were
-tried first. `glow` joins the paragraphs of a list item without a space, and
-breaks lines within names such as `--preview-window`. `mdcat` drops or changes
-ordinary text, such as what is between two `$`, so that the Markdown had to be
-rewritten for it, and each change to that broke something else. A library gives
-the parsed text instead:
+Only this and reading a changelog have dependencies. Commands that lay out
+Markdown were tried first. `glow` joins the paragraphs of a list item without a
+space, and breaks lines within names such as `--preview-window`. `mdcat` drops
+or changes ordinary text, such as what is between two `$`, so that the Markdown
+had to be rewritten for it, and each change to that broke something else. A
+library gives the parsed text instead:
 
 - The Markdown itself is never changed before it is parsed, except that comments
   at the start are left out, because GitHub puts one into the notes that it
