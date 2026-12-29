@@ -30,7 +30,8 @@ update.
 | `bumpnotes browse` | Pick an update, read its notes, open them in a browser |
 
 `bumpnotes list` goes back five runs that had updates, and `-n` changes that. It
-only counts the changes to dependencies, unless `--all` is given.
+only counts the changes to dependencies, and names the first few, unless `--all`
+is given.
 
 `bumpnotes fetch` shows the notes for the latest updates, and `bumpnotes fetch 12`
 those for number 12 in the list. It needs the [GitHub CLI](https://cli.github.com/),

@@ -224,7 +224,7 @@ class SourcesTest(unittest.TestCase):
 class PositionTest(unittest.TestCase):
     def test_allows_only_new_records_at_the_end(self):
         runs = [
-            Run(datetime(2026, 1, day, tzinfo=UTC), [], revisions=0)
+            Run(datetime(2026, 1, day, tzinfo=UTC), [], revisions=[])
             for day in range(1, 5)
         ]
         position = updates.position(runs[:3])

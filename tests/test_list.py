@@ -64,7 +64,7 @@ class ListTest(HistoryTest):
             [
                 *common,
                 "  6  formula  tool   1.0 → 1.1",
-                "     2 dependency changes hidden, 2 revisions",
+                "     2 dependency changes hidden (liba, libb), 2 revisions (libc, revised)",
             ]
         )
         self.assert_list(
@@ -73,7 +73,7 @@ class ListTest(HistoryTest):
                 "  4  formula  liba   1.0 → 1.1  (dependency)",
                 "  5  formula  libb   2.0 → 1.0  (downgrade, dependency)",
                 "  6  formula  tool   1.0 → 1.1",
-                "     2 revisions",
+                "     2 revisions (libc, revised)",
             ],
             "--all",
         )
@@ -92,13 +92,13 @@ class ListTest(HistoryTest):
                 "  2  formula  tool  2 → 3",
                 "",
                 "2026-01-05 05:00",
-                "     1 dependency change hidden",
+                "     1 dependency change hidden (lib)",
                 "",
                 "2026-01-07 05:00",
                 "  4  formula  tool  3 → 4",
                 "",
                 "2026-01-08 05:00",
-                "     1 dependency change hidden",
+                "     1 dependency change hidden (lib)",
             ],
             "-n2",
         )
@@ -121,7 +121,30 @@ class ListTest(HistoryTest):
     def test_shows_a_history_of_only_dependencies(self):
         self.install(formula_lib=library("1"))
         self.install(formula_lib=library("2"))
-        self.assert_list(["2026-01-03 05:00", "    1 dependency change hidden"])
+        self.assert_list(["2026-01-03 05:00", "    1 dependency change hidden (lib)"])
+
+    def test_names_only_some_of_what_it_counts(self):
+        def install(count, version):
+            names = [f"formula_lib{number}" for number in range(count)]
+            self.install(**dict.fromkeys(names, library(version)))
+
+        install(7, "1")
+        install(5, "2")
+        install(7, "3")
+        install(6, "3_1")
+        self.assert_list(
+            [
+                "2026-01-03 05:00",
+                "    5 dependency changes hidden (lib0, lib1, lib2, lib3, lib4)",
+                "",
+                "2026-01-04 05:00",
+                "    7 dependency changes hidden"
+                " (lib0, lib1, lib2, lib3, lib4, and 2 more)",
+                "",
+                "2026-01-05 05:00",
+                "    6 revisions (lib0, lib1, lib2, lib3, lib4, and 1 more)",
+            ]
+        )
 
     def test_goes_by_what_was_a_dependency_at_the_time(self):
         self.install(formula_a=library("1"), formula_b=formula("1"))
@@ -131,11 +154,11 @@ class ListTest(HistoryTest):
             [
                 "2026-01-03 05:00",
                 "  2  formula  b  1 → 2",
-                "     1 dependency change hidden",
+                "     1 dependency change hidden (a)",
                 "",
                 "2026-01-04 05:00",
                 "  3  formula  a  2 → 3",
-                "     1 dependency change hidden",
+                "     1 dependency change hidden (b)",
             ]
         )
 

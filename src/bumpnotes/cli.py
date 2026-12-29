@@ -23,6 +23,9 @@ WORKERS = 8
 # The picker waits for it.
 OPEN_TIMEOUT = 10
 NAME_LIMIT = 60
+# How many of the items that are only counted to name, so that a large update does
+# not fill the terminal with them.
+NAMED = 5
 
 _BLANK_START = re.compile(r"\A(?:[ \t]*\n)+")
 
@@ -155,10 +158,12 @@ def _list(arguments: argparse.Namespace) -> int:
             digits = max(digits, len(str(update.number)))
             width = max(width, len(name))
         counts = []
-        if hidden := len(run.updates) - len(shown):
-            counts.append(f"{_count(hidden, 'dependency change')} hidden")
+        if hidden := [update.name for update in run.updates if update not in shown]:
+            count = _count(len(hidden), "dependency change")
+            counts.append(f"{count} hidden ({_names(hidden)})")
         if run.revisions:
-            counts.append(_count(run.revisions, "revision"))
+            count = _count(len(run.revisions), "revision")
+            counts.append(f"{count} ({_names(run.revisions)})")
         if rows or counts:
             blocks.append((run.time, rows, ", ".join(counts)))
     if not blocks:
@@ -175,6 +180,14 @@ def _list(arguments: argparse.Namespace) -> int:
         if counts:
             print(f"  {'':{digits}}  {counts}")
     return 0
+
+
+def _names(items: list[str]) -> str:
+    """Name the first items, without their kind, and count the rest."""
+    names = [_line(item).partition(":")[2] for item in items[:NAMED]]
+    if (more := len(items) - NAMED) > 0:
+        names.append(f"and {more} more")
+    return ", ".join(names)
 
 
 def _numbered_runs() -> list[updates.Run]:
