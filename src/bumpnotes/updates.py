@@ -49,7 +49,8 @@ class Run:
 
     time: datetime
     updates: list[Update]
-    revisions: int
+    # The items of which only the revision has changed.
+    revisions: list[str]
 
     def visible(self, *, dependencies: bool = False) -> list[Update]:
         """Give the updates, without those of what is only a dependency by default."""
@@ -76,7 +77,9 @@ def read_runs(directory: Path) -> list[Run]:
             for change in changes
             if change["kind"] in ("upgrade", "downgrade")
         ]
-        revisions = sum(change["kind"] == "revision" for change in changes)
+        revisions = [
+            change["item"] for change in changes if change["kind"] == "revision"
+        ]
         runs.append(Run(datetime.fromisoformat(record["time"]), updates, revisions))
     return runs
 

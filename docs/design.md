@@ -127,6 +127,9 @@ latest ones end up next to the prompt.
 - Changes to formulae that are installed only as dependencies are counted too,
   and `--all` shows them. Whether a formula was a dependency comes from the same
   record as the change, so that a later one does not alter what was listed.
+- The first five names of each count follow it, because a count alone can look
+  as if an update was not recorded. More would fill the terminal after a large
+  update.
 - It starts at the fifth-last record that updated more than dependencies, or as
   far back as `-n` says. Every record from there on is included, even if there
   is only something to count. `--all` does not move the start.
