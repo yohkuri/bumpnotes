@@ -124,27 +124,33 @@ class ListTest(HistoryTest):
         self.assert_list(["2026-01-03 05:00", "    1 dependency change hidden (lib)"])
 
     def test_names_only_some_of_what_it_counts(self):
-        def install(count, version):
-            names = [f"formula_lib{number}" for number in range(count)]
-            self.install(**dict.fromkeys(names, library(version)))
+        def install(libraries, library_version, tools, tool_version):
+            items = {
+                f"formula_lib@{number}": library(library_version)
+                for number in range(libraries)
+            } | {
+                f"formula_tool@{number}": formula(tool_version)
+                for number in range(tools)
+            }
+            self.install(**items)
 
-        install(7, "1")
-        install(5, "2")
-        install(7, "3")
-        install(6, "3_1")
+        install(7, "1", 6, "1")
+        install(5, "2", 1, "1_1")
+        install(7, "3", 6, "1_2")
+        revisions = "6 revisions (tool@0, tool@1, tool@2, tool@3, tool@4, and 1 more)"
         self.assert_list(
             [
                 "2026-01-03 05:00",
-                "    5 dependency changes hidden (lib0, lib1, lib2, lib3, lib4)",
+                "    5 dependency changes hidden (lib@0, lib@1, lib@2, lib@3, lib@4),"
+                " 1 revision (tool@0)",
                 "",
                 "2026-01-04 05:00",
                 "    7 dependency changes hidden"
-                " (lib0, lib1, lib2, lib3, lib4, and 2 more)",
-                "",
-                "2026-01-05 05:00",
-                "    6 revisions (lib0, lib1, lib2, lib3, lib4, and 1 more)",
+                " (lib@0, lib@1, lib@2, lib@3, lib@4, and 2 more), " + revisions,
             ]
         )
+        last = self.run_list("--all").splitlines()[-1]
+        self.assertEqual(last.strip(), revisions)
 
     def test_goes_by_what_was_a_dependency_at_the_time(self):
         self.install(formula_a=library("1"), formula_b=formula("1"))
@@ -179,6 +185,17 @@ class ListTest(HistoryTest):
         self.install(cask_app=app("1"))
         self.install(cask_app=app("2\x1b[31m\u202e"))
         self.assert_list(["2026-01-03 05:00", "  1  cask     app  1 → 2"])
+
+    def test_removes_what_controls_the_terminal_from_names(self):
+        names = {"lib": "formula_lib\x1b[31m\u202e", "tool": "formula_tool\x1b[0m\n"}
+        self.install(**{names["lib"]: library("1"), names["tool"]: formula("1")})
+        self.install(**{names["lib"]: library("2"), names["tool"]: formula("1_1")})
+        self.assert_list(
+            [
+                "2026-01-03 05:00",
+                "    1 dependency change hidden (lib), 1 revision (tool)",
+            ]
+        )
 
     def test_stops_at_an_old_record_it_cannot_read(self):
         # Leaving it out would shift the numbers of everything after it.

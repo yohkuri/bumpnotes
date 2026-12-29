@@ -158,9 +158,10 @@ def _list(arguments: argparse.Namespace) -> int:
             digits = max(digits, len(str(update.number)))
             width = max(width, len(name))
         counts = []
-        if hidden := [update.name for update in run.updates if update not in shown]:
-            count = _count(len(hidden), "dependency change")
-            counts.append(f"{count} hidden ({_names(hidden)})")
+        dependencies = [update.name for update in run.updates if update.dependency]
+        if dependencies and not arguments.all:
+            count = _count(len(dependencies), "dependency change")
+            counts.append(f"{count} hidden ({_names(dependencies)})")
         if run.revisions:
             count = _count(len(run.revisions), "revision")
             counts.append(f"{count} ({_names(run.revisions)})")
