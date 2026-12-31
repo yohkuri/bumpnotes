@@ -15,7 +15,19 @@ lazy from bumpnotes import changelogs
 # without releases on GitHub, or whose release text is only a link. The page of a
 # Markdown file on GitHub is read as a changelog.
 _BUILT_IN = {
+    "cask:android-studio": "https://developer.android.com/studio/releases",
+    "cask:calibre": "https://calibre-ebook.com/whats-new",
+    "cask:docker-desktop": "https://docs.docker.com/desktop/release-notes/",
+    "cask:ghostty": "https://ghostty.org/docs/install/release-notes",
+    "cask:inkscape": "https://inkscape.org/release/inkscape-{version}/",
+    "cask:libreoffice": "https://www.libreoffice.org/release-notes/",
+    "cask:raycast": "https://www.raycast.com/changelog/macos",
+    "cask:tailscale-app": "https://tailscale.com/changelog",
+    "cask:visual-studio-code": "https://code.visualstudio.com/updates",
+    "formula:fontconfig": "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/blob/main/NEWS",
+    "formula:librsvg": "https://gitlab.gnome.org/GNOME/librsvg/-/releases",
     "formula:neovim": "https://github.com/neovim/neovim/blob/v{version}/runtime/doc/news.txt",
+    "formula:poppler": "https://gitlab.freedesktop.org/poppler/poppler/-/blob/master/NEWS",
     "formula:sheldon": "https://github.com/rossmacarthur/sheldon/blob/trunk/RELEASES.md",
     "formula:yazi": "https://github.com/sxyazi/yazi/blob/main/CHANGELOG.md",
     "mise:flutter": "https://docs.flutter.dev/release/release-notes",

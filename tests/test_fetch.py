@@ -198,6 +198,21 @@ class SourcesTest(unittest.TestCase):
         source = sources.find(own, update("cask:tool", "1", "other.example/2", {}))
         self.assertIsNone(source.url)
 
+    def test_has_a_repository_or_a_link_for_every_known_project(self):
+        # What is wrong here would only leave the update without a link.
+        for name in sources._BUILT_IN:
+            with self.subTest(name=name):
+                source = sources.find({}, update(name, "1.0", "1.1", {}))
+                assert source.url
+                self.assertTrue(sources.is_link(source.url))
+                self.assertNotIn("{", source.url)
+
+    def test_prefers_the_page_with_the_notes_to_the_homepage(self):
+        item = {"repository": None, "homepage": "https://inkscape.example/"}
+        source = sources.find({}, update("cask:inkscape", "1.0", "1.1", item))
+        self.assertEqual(source.url, "https://inkscape.org/release/inkscape-1.1/")
+        self.assertIsNone(source.key)
+
     def test_links_to_a_version_that_cannot_be_encoded(self):
         source = sources.find({}, update("mise:python@3", "1", "2\ud800", {}))
         self.assertEqual(
