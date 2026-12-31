@@ -83,6 +83,15 @@ would look newly installed the next time.
   for its own calls. Homebrew still tries a download when its cached list of
   packages is missing.
 
+After writing a record, `bumpnotes record` counts the changes by their kind, and
+shows the updates as [`list`](#listing) does without `--all`, so that they can be
+read about right after an update script. The numbers take the whole history. By
+then, the lock is released and the counts are written, and nothing that goes
+wrong makes `record` fail: if an older record cannot be read, it says so instead
+of showing the updates. The output of two runs at the same time can get mixed up
+if both go to the same place. Letting one wait for the other could hold it off
+for good.
+
 Items are named like `formula:yazi`, `cask:ghostty` and `mise:python@3.15`. For
 mise, the part after `@` is the requested version, which keeps two installed
 series of one tool apart.
@@ -424,6 +433,8 @@ messages that other commands give.
   for those that were written as a reference, such as `&#8238;`. Only links to
   web pages become links.
 - What has to stay on one line, such as a version, is put on one.
+- A character that the standard output cannot hold, such as an arrow in ASCII,
+  becomes `?`.
 - As the link of an update, only a valid `https` one is shown and opened, and
   none with characters that would be removed. Instead of any other link to a
   release, the page that is known is used. Links in the text of the notes stay

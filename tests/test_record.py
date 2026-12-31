@@ -1,6 +1,9 @@
 """Run bumpnotes record against made-up brew, mise and copilot commands."""
 
+import argparse
+import contextlib
 import fcntl
+import io
 import json
 import os
 import plistlib
@@ -12,7 +15,7 @@ from unittest import mock
 
 from support import COMMAND, CommandTest
 
-from bumpnotes import checked, history, installed
+from bumpnotes import checked, cli, history, installed, updates
 
 
 def formula(name, version, *, linked=True, opt=None, on_request=True, **urls):
@@ -94,13 +97,18 @@ class RecordTest(CommandTest):
             "*) exit 9 ;;\nesac",
         )
 
-    def record(self, *, status=0, warning=""):
-        result = self.bumpnotes("record", status=status)
+    def record(self, *, warning="", **options):
+        result = self.bumpnotes("record", **options)
         if warning:
             self.assertIn(warning, result.stderr)
         else:
             self.assertEqual(result.stderr, "")
         return result.stdout
+
+    def update(self, version, **options):
+        """Record that the tool has this version now."""
+        self.brew([formula("tool", version)])
+        return self.record(**options)
 
     def last(self):
         return checked.load(self.files()[-1].read_bytes())
@@ -237,7 +245,150 @@ class RecordTest(CommandTest):
                 "formula:up": ("upgrade", "1.9", "1.10_1"),
             },
         )
-        self.assertIn("3 upgrades", output)
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "Recorded 3 upgrades, 2 downgrades, 1 removal, 1 addition, 1 revision.",
+                "  1  formula  down           2.0 → 1.0  (downgrade)",
+                "  2  formula  past-revision  1.0_2 → 1.0.1",
+                "  3  formula  respelled      1.2-3 → 1.2.3",
+                "  4  formula  to-revision    1.0.1 → 1.0_2  (downgrade)",
+                "  5  formula  up             1.9 → 1.10_1",
+                "     1 revision (revised)",
+            ],
+        )
+
+    def test_shows_what_this_run_recorded_as_list_does(self):
+        def install(tool, library, *more):
+            self.brew(
+                [formula("tool", tool), formula("lib", library, on_request=False)]
+                + [formula(name, "1.0") for name in more]
+            )
+            return self.record()
+
+        install("1.0", "1.0")
+        for number, version in enumerate(("1.1", "1.2", "1.3", "1.4"), 1):
+            shown = install(version, version)
+            self.assertIn(f"  {2 * number}  formula  tool  ", shown)
+            listed = self.bumpnotes("list", "-n1").stdout.partition("\n")[2]
+            self.assertEqual(shown, "Recorded 2 upgrades.\n" + listed)
+        hidden = "    1 dependency change hidden (lib)"
+        for versions, lines in (
+            (("1.4", "1.5"), ["Recorded 1 upgrade.", hidden]),
+            (("1.4_1", "1.5"), ["Recorded 1 revision.", "    1 revision (tool)"]),
+            (
+                ("1.4_2", "1.6"),
+                ["Recorded 1 upgrade, 1 revision.", f"{hidden}, 1 revision (tool)"],
+            ),
+        ):
+            with self.subTest(versions=versions):
+                self.assertEqual(install(*versions).splitlines(), lines)
+        # There is nothing to read about what is new.
+        self.assertEqual(install("1.4_2", "1.6", "new"), "Recorded 1 addition.\n")
+
+    def test_shows_the_updates_when_only_a_part_was_read(self):
+        self.record()
+        self.brew([formula("tool", "1.1")], info="exit 1")
+        output = self.record(warning="exit status 1")
+        self.assertEqual(output, "Recorded 1 upgrade.\n  1  formula  tool  1.0 → 1.1\n")
+
+    def test_shows_this_run_when_another_one_comes_after_it(self):
+        self.record()
+        self.update("1.1")
+        self.files()[-1].rename(self.state / "z.json")
+        self.assertEqual(
+            self.update("1.2"),
+            "Recorded 1 upgrade.\n  1  formula  tool  1.1 → 1.2\n",
+        )
+
+    def test_succeeds_when_an_old_record_cannot_be_read(self):
+        self.record()
+        self.update("1.1")
+        path = self.files()[0].rename(self.state / "0  old.json")
+        # Nobody writes to the pipe, so reading it would not end without the timeout.
+        for number, (reason, replace) in enumerate(
+            (
+                (f"{path} is damaged", path.touch),
+                ("KeyError('format')", lambda: path.write_bytes(checked.dump({}))),
+                (f"{path} is not a file", lambda: os.mkfifo(path)),
+                (
+                    f"[Errno 13] Permission denied: '{path}'",
+                    lambda: path.touch(mode=0),
+                ),
+            ),
+            2,
+        ):
+            with self.subTest(reason=reason):
+                if "Permission" in reason and os.geteuid() == 0:
+                    self.skipTest("root can read every file")
+                path.unlink()
+                replace()
+                self.assertEqual(
+                    self.update(f"1.{number}", timeout=20),
+                    f"Recorded 1 upgrade.\nThe updates cannot be shown: {reason}\n",
+                )
+                self.assertEqual(self.versions()["formula:tool"], f"1.{number}")
+
+    def test_does_not_need_stderr_to_say_so(self):
+        self.record()
+        self.update("1.1")
+        self.files()[0].write_text("")
+        self.brew([formula("tool", "1.2")])
+        result = self.bumpnotes("record", stderr=self.unread_pipe())
+        self.assertIn("Recorded 1 upgrade.\nThe updates cannot", result.stdout)
+
+    def test_does_not_hold_off_other_runs_to_show_the_updates(self):
+        self.record()
+        self.brew([formula("tool", "1.1")])
+        read_run = updates.read_run
+
+        def read(directory, time):
+            with (directory / "lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return read_run(directory, time)
+
+        output = io.StringIO()
+        with (
+            mock.patch.object(updates, "read_run", read),
+            mock.patch.dict(os.environ, self.env),
+            contextlib.redirect_stdout(output),
+        ):
+            cli._record(argparse.Namespace())
+        self.assertIn("  1  formula  tool  1.0 → 1.1\n", output.getvalue())
+
+    def test_shows_the_updates_where_not_every_character_can_be_written(self):
+        self.record()
+        self.env["PYTHONIOENCODING"] = "ascii"
+        self.assertIn("  tool  1.0 ? 1.1\n", self.update("1.1"))
+
+    def test_has_to_write_only_the_counts(self):
+        def install(version):
+            self.brew([formula(f"tool{number}", version) for number in range(200)])
+
+        install("1.0")
+        self.record()
+        counts = "Recorded 200 upgrades.\n"
+        with self.subTest("the reader has seen enough"):
+            install("1.1")
+            with subprocess.Popen(
+                [*COMMAND, "record"],
+                env=self.env | {"PYTHONUNBUFFERED": "1"},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as process:
+                assert process.stdout and process.stderr
+                self.assertEqual(process.stdout.readline().decode(), counts)
+                process.stdout.close()
+                self.assertEqual(process.stderr.read(), b"")
+            self.assertEqual(process.returncode, 0)
+        with self.subTest("the file is full"):
+            install("1.2")
+            _, written = self.fill_output(len(counts), "record")
+            self.assertEqual(written, counts)
+        with self.subTest("not even the counts"):
+            install("1.3")
+            result, _ = self.fill_output(0, "record", status=1)
+            self.assertIn("File too large", result.stderr)
 
     def test_reads_the_app_of_a_cask_that_updates_itself(self):
         self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])

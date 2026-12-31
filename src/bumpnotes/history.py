@@ -50,6 +50,9 @@ def _files(directory: Path) -> Iterable[Path]:
 
 
 def _load(path: Path) -> Record:
+    if not path.is_file():
+        # Reading a pipe could wait forever.
+        raise HistoryError(f"{path} is not a file")
     try:
         record = checked.load(path.read_bytes())
     except checked.DamagedError as error:

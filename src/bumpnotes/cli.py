@@ -8,7 +8,11 @@ import signal
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import suppress
 from datetime import datetime
+from io import TextIOWrapper
+from pathlib import Path
 lazy from concurrent.futures import ThreadPoolExecutor
 
 from bumpnotes import commands, display, history, updates
@@ -36,6 +40,11 @@ def main() -> int:
     # keeps ignoring it.
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if isinstance(sys.stdout, TextIOWrapper):
+        # Not every output can hold an arrow, nor replace it.
+        with suppress(UnicodeError):
+            "".encode(sys.stdout.encoding, "replace")
+            sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(
         prog="bumpnotes",
         description="Read what changed in the software an update just upgraded.",
@@ -89,11 +98,13 @@ def main() -> int:
             arguments = parser.parse_args()
             return arguments.run(arguments)
         finally:
-            sys.stdout.flush()
+            try:
+                sys.stdout.flush()
+            except OSError:
+                _discard_output()
+                raise
     except BrokenPipeError:
-        # Whatever read the output, such as head, has seen enough. Python would
-        # complain when it flushes the rest at the end.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        # Whatever read the output, such as head, has seen enough.
         return 1
     except (
         OSError,
@@ -141,46 +152,81 @@ def _record(_: argparse.Namespace) -> int:
     else:
         kinds = Counter(change["kind"] for change in record["changes"])
         counts = (_count(count, kind) for kind, count in kinds.most_common())
-        print(f"Recorded {', '.join(counts)}.")
+        # If this cannot be written, that is still an error.
+        print(f"Recorded {', '.join(counts)}.", flush=True)
+        if kinds.keys() & updates.LISTED:
+            _show_recorded(directory, record["time"])
     return 0
+
+
+def _show_recorded(directory: Path, time: str) -> None:
+    """Show the updates of the record with this time, as list does.
+
+    The record is written, so nothing here may make the command fail.
+    """
+    try:
+        # Not just the last one: another run can have followed.
+        run = updates.read_run(directory, datetime.fromisoformat(time))
+        lines = _lines([run])
+        # The first one has the time, which is now.
+        next(lines)
+    except Exception as error:
+        known = isinstance(error, (OSError, history.HistoryError))
+        reason = display.clean(str(error) if known else repr(error))
+        lines = [f"The updates cannot be shown: {reason}"]
+    try:
+        for line in lines:
+            print(line)
+        sys.stdout.flush()
+    except OSError:
+        _discard_output()
+
+
+def _discard_output() -> None:
+    """Drop what could not be written. Python would try it again at the end."""
+    with open(os.devnull, "wb") as nothing:
+        os.dup2(nothing.fileno(), sys.stdout.fileno())
 
 
 def _list(arguments: argparse.Namespace) -> int:
     runs = updates.read_runs(history.state_directory())
+    lines = _lines(updates.since(runs, arguments.number), dependencies=arguments.all)
+    print(next(lines, "No updates recorded yet."))
+    for line in lines:
+        print(line)
+    return 0
+
+
+def _lines(runs: list[updates.Run], *, dependencies: bool = False) -> Iterator[str]:
+    """Lay out the updates of the runs, and count the rest. Skip runs without any."""
     blocks = []
     digits = width = 0
-    for run in updates.since(runs, arguments.number):
-        shown = run.visible(dependencies=arguments.all)
+    for run in runs:
         rows = []
-        for update in shown:
+        for update in run.visible(dependencies=dependencies):
             source, _, name = display.one_line(update.name).partition(":")
             rows.append((update.number, source, name, _change(update)))
             digits = max(digits, len(str(update.number)))
             width = max(width, len(name))
         counts = []
-        dependencies = [update.name for update in run.updates if update.dependency]
-        if dependencies and not arguments.all:
-            count = _count(len(dependencies), "dependency change")
-            counts.append(f"{count} hidden ({_names(dependencies)})")
+        hidden = [update.name for update in run.updates if update.dependency]
+        if hidden and not dependencies:
+            count = _count(len(hidden), "dependency change")
+            counts.append(f"{count} hidden ({_names(hidden)})")
         if run.revisions:
             count = _count(len(run.revisions), "revision")
             counts.append(f"{count} ({_names(run.revisions)})")
         if rows or counts:
             blocks.append((run.time, rows, ", ".join(counts)))
-    if not blocks:
-        print("No updates recorded yet.")
-        return 0
 
     for index, (time, rows, counts) in enumerate(blocks):
         if index:
-            print()
-        print(_minute(time))
+            yield ""
+        yield _minute(time)
         for number, source, name, change in rows:
-            row = f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
-            print(row)
+            yield f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
         if counts:
-            print(f"  {'':{digits}}  {counts}")
-    return 0
+            yield f"  {'':{digits}}  {counts}"
 
 
 def _names(items: list[str]) -> str:
@@ -356,7 +402,10 @@ def _count(count: int, noun: str) -> str:
 
 
 def _minute(time: datetime) -> str:
-    return f"{time.astimezone():%Y-%m-%d %H:%M}"
+    # At the end of the year 9999, only UTC can be in range.
+    with suppress(OverflowError):
+        time = time.astimezone()
+    return f"{time:%Y-%m-%d %H:%M}"
 
 
 def _change(update: updates.Update) -> str:

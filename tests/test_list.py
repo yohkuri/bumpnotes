@@ -4,6 +4,9 @@ import unittest
 
 from support import HistoryTest
 
+from bumpnotes import history
+from bumpnotes.installed import Reading
+
 
 def formula(version, *, dependency=False):
     return {"version": version, "dependency": dependency}
@@ -205,6 +208,40 @@ class ListTest(HistoryTest):
         path.write_text(path.read_text().replace("upgrade", "removal"))
         result = self.bumpnotes("list", "-n1", status=1)
         self.assertIn(f"{path} is damaged", result.stderr)
+
+    def test_shows_a_time_that_is_out_of_range_here(self):
+        self.install(formula_tool=formula("1"))
+        self.install(formula_tool=formula("2"))
+        record = history.next_record(
+            self.last, Reading(items={"formula:tool": formula("3")})
+        )
+        assert record
+        # In the time zone of the tests, this is in the year 10000.
+        history.save(self.state, record | {"time": "9999-12-31T20:00:00+00:00"})
+        listed = self.run_list()
+        self.assertIn("  1  formula  tool  1 → 2\n", listed)
+        self.assertTrue(
+            listed.endswith("\n9999-12-31 20:00\n  2  formula  tool  2 → 3\n")
+        )
+
+    def test_shows_what_the_output_can_hold(self):
+        self.install(formula_tool=formula("1"))
+        self.install(formula_tool=formula("2"))
+        self.env["PYTHONIOENCODING"] = "ascii"
+        self.assertIn("  tool  1 ? 2\n", self.run_list())
+
+    def test_works_where_no_character_can_be_replaced(self):
+        # This encoding only knows how to fail.
+        self.env["PYTHONIOENCODING"] = "idna"
+        self.assertIn("No updates recorded yet.", self.run_list())
+
+    def test_says_once_that_the_output_is_full(self):
+        self.install(formula_tool=formula("1"))
+        self.install(formula_tool=formula("2"))
+        result, _ = self.fill_output(0, "list", status=1)
+        self.assertRegex(
+            result.stderr, r"\Abumpnotes: \[Errno \d+\] File too large\n\Z"
+        )
 
     def test_refuses_a_number_that_is_not_positive(self):
         for number in ("0", "-1", "x"):

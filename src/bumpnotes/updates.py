@@ -1,6 +1,6 @@
 """Find the updates in the recorded history."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -9,6 +9,10 @@ from pathlib import Path
 
 from bumpnotes import history
 from bumpnotes.installed import Item
+
+# The kinds of change that get a number, and those that list shows or counts.
+UPDATES = {"upgrade", "downgrade"}
+LISTED = UPDATES | {"revision"}
 
 
 class UnknownNumberError(Exception):
@@ -61,8 +65,19 @@ class Run:
 
 def read_runs(directory: Path) -> list[Run]:
     """Give every record, oldest first, with its updates numbered."""
+    return list(_runs(directory))
+
+
+def read_run(directory: Path, time: datetime) -> Run:
+    """Give the record of this time, without keeping the others in memory."""
+    for run in _runs(directory):
+        if run.time == time:
+            return run
+    raise history.HistoryError("the record is not there any more")
+
+
+def _runs(directory: Path) -> Iterator[Run]:
     numbers = count(1)
-    runs = []
     for record in history.load_all(directory):
         changes = record["changes"]
         updates = [
@@ -75,13 +90,12 @@ def read_runs(directory: Path) -> list[Run]:
                 item=record["items"][change["item"]],
             )
             for change in changes
-            if change["kind"] in ("upgrade", "downgrade")
+            if change["kind"] in UPDATES
         ]
         revisions = [
             change["item"] for change in changes if change["kind"] == "revision"
         ]
-        runs.append(Run(datetime.fromisoformat(record["time"]), updates, revisions))
-    return runs
+        yield Run(datetime.fromisoformat(record["time"]), updates, revisions)
 
 
 def position(runs: list[Run]) -> str:

@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import pty
+import resource
 import shlex
 import signal
 import subprocess
@@ -117,17 +118,51 @@ class CommandTest(unittest.TestCase):
         words = shlex.join([sys.executable, "-I", str(path)])
         self.shell_command(name, f'exec {words} "$@"')
 
-    def bumpnotes(self, *arguments, status=0, stdout=subprocess.PIPE, **options):
+    def bumpnotes(
+        self,
+        *arguments,
+        status=0,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **options,
+    ):
         result = subprocess.run(
             [*COMMAND, *map(str, arguments)],
             env=self.env,
             stdout=stdout,
-            stderr=subprocess.PIPE,
+            stderr=stderr,
             encoding="utf-8",
             **options,
         )
         self.assertEqual(result.returncode, status, result.stderr)
         return result
+
+    def unread_pipe(self):
+        """Give the end to write to of a pipe that nobody reads any more."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        self.addCleanup(os.close, writer)
+        return writer
+
+    def fill_output(self, room, *arguments, **options):
+        """Run with an output that is full after this many bytes.
+
+        Give the result, and what was written.
+        """
+        # What bumpnotes stores has to fit as well.
+        limit = 1 << 20
+        path = self.temp / "output"
+        path.write_bytes(b" " * (limit - room))
+        with path.open("a") as file:
+            result = self.bumpnotes(
+                *arguments,
+                stdout=file,
+                preexec_fn=lambda: resource.setrlimit(
+                    resource.RLIMIT_FSIZE, (limit, limit)
+                ),
+                **options,
+            )
+        return result, path.read_text(errors="replace").lstrip(" ")
 
     @contextlib.contextmanager
     def hold(self):
