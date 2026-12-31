@@ -40,6 +40,9 @@ The source of an item's release notes is the first of these that has one:
    Homebrew's own, because that can be something else by the same name
 3. a guess from Homebrew's metadata, which is part of the record
 
+Older records do not say which tap an item is from. It then counts as one from
+Homebrew's own.
+
 The first two name either a GitHub repository or a page to link to. The page is
 for projects without releases on GitHub, or whose release text does not say what
 has changed, such as when it is only a link to a changelog. `{version}` in it
@@ -102,8 +105,7 @@ The record also keeps each item's repository, homepage and tap, so that the note
 of something removed later can still be found. When that metadata cannot be
 read, formulae are recorded without it, and keep what the previous record had.
 Casks are then undetermined, because the metadata also says which of them update
-themselves. Older records have no tap. What is in them counts as coming from
-Homebrew's own taps.
+themselves.
 
 Whether a formula is a dependency comes from `installed_on_request`.
 `brew leaves` is not used: it leaves out a formula that the user installed when

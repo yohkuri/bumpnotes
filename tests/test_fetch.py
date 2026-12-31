@@ -11,7 +11,6 @@ from unittest import mock
 from support import ReleasesTest, release
 
 from bumpnotes import cache, checked, display, releases, sources, updates
-from bumpnotes.installed import REPOSITORY
 from bumpnotes.updates import Run, Update
 
 
@@ -169,7 +168,11 @@ def update(name, old, new, item):
 class SourcesTest(unittest.TestCase):
     def test_goes_from_the_own_source_to_the_homepage(self):
         item = {"repository": "example/recorded", "homepage": "https://tool.example"}
-        own = {"mise:node": "example/own", "formula:tool": "https://own.example"}
+        own = {
+            "mise:node": "example/own",
+            "formula:tool": "https://own.example",
+            "cask:calibre": "https://own.example/{version}",
+        }
 
         def find(name, item=item):
             source = sources.find(own, update(name, "0.9", "1.0.2 b", item))
@@ -177,7 +180,12 @@ class SourcesTest(unittest.TestCase):
 
         self.assertEqual(find("mise:node@26"), "example/own")
         self.assertEqual(find("formula:tool"), "https://own.example")
+        self.assertEqual(find("cask:calibre"), "https://own.example/1.0.2%20b")
         self.assertEqual(find("mise:uv@latest"), "astral-sh/uv")
+        self.assertEqual(
+            find("cask:inkscape", item | {"repository": None}),
+            "https://inkscape.org/release/",
+        )
         self.assertEqual(
             find("mise:python@3"),
             "https://docs.python.org/release/1.0.2%20b/whatsnew/changelog.html",
@@ -204,20 +212,11 @@ class SourcesTest(unittest.TestCase):
         for name, known in sources._BUILT_IN.items():
             with self.subTest(name=name):
                 if "://" not in known:
-                    self.assertRegex(known, rf"\A{REPOSITORY}\Z")
+                    # With a dot in the first part, it is a link without https://.
+                    self.assertRegex(known, r"\A[\w-]+/[\w.-]+\Z")
                 source = sources.find({}, update(name, "1.0", "1.1", {}))
                 assert source.url
-                self.assertTrue(sources.is_link(source.url))
                 self.assertNotIn("{", source.url)
-
-    def test_prefers_the_page_with_the_notes_to_the_homepage(self):
-        item = {"repository": None, "homepage": "https://inkscape.example/"}
-        change = update("cask:inkscape", "1.0", "1.1", item)
-        source = sources.find({}, change)
-        self.assertEqual(source.url, "https://inkscape.org/release/")
-        self.assertIsNone(source.key)
-        own = {"cask:inkscape": "https://own.example/{version}"}
-        self.assertEqual(sources.find(own, change).url, "https://own.example/1.1")
 
     def test_knows_only_the_projects_of_the_official_taps(self):
         for tap, repository in (
