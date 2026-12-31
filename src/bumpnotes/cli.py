@@ -8,7 +8,10 @@ import signal
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from datetime import datetime
+from io import TextIOWrapper
+from pathlib import Path
 lazy from concurrent.futures import ThreadPoolExecutor
 
 from bumpnotes import commands, display, history, updates
@@ -91,9 +94,8 @@ def main() -> int:
         finally:
             sys.stdout.flush()
     except BrokenPipeError:
-        # Whatever read the output, such as head, has seen enough. Python would
-        # complain when it flushes the rest at the end.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        # Whatever read the output, such as head, has seen enough.
+        _discard_output()
         return 1
     except (
         OSError,
@@ -129,15 +131,6 @@ def _record(_: argparse.Namespace) -> int:
         record = history.next_record(last, reading)
         if record:
             history.save(directory, record)
-        # Numbering the updates takes the whole history, and still the lock, so that
-        # the last run is this one.
-        runs = []
-        if record and record["changes"]:
-            try:
-                runs = updates.read_runs(directory)[-1:]
-            except (OSError, history.HistoryError) as error:
-                # Only an older record can be the reason. This one is written.
-                _warn(f"cannot number the updates: {error}")
 
     if reading.undetermined:
         _warn(
@@ -151,22 +144,56 @@ def _record(_: argparse.Namespace) -> int:
         kinds = Counter(change["kind"] for change in record["changes"])
         counts = (_count(count, kind) for kind, count in kinds.most_common())
         print(f"Recorded {', '.join(counts)}.")
-        for line in _lines(runs, times=False):
-            print(line)
+        # list leaves the others out as well.
+        if kinds.keys() - {"addition", "removal"}:
+            _show_recorded(directory, record["time"])
     return 0
+
+
+def _show_recorded(directory: Path, time: str) -> None:
+    """Show the updates of the record with this time, as list does.
+
+    The record is written, so nothing here may make the command fail.
+    """
+    # This also flushes. If the counts cannot be written, that is still an error.
+    if isinstance(sys.stdout, TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
+    try:
+        # Not just the last one: another run can have followed.
+        run = updates.read_run(directory, datetime.fromisoformat(time))
+    except Exception as error:
+        reason = str(error) if isinstance(error, history.HistoryError) else repr(error)
+        lines = iter([f"The updates cannot be shown: {display.one_line(reason)}"])
+    else:
+        lines = _lines([run], times=False)
+    try:
+        for line in lines:
+            print(line)
+        sys.stdout.flush()
+    except OSError:
+        _discard_output()
+
+
+def _discard_output() -> None:
+    """Drop what could not be written. Python would try it again at the end."""
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def _list(arguments: argparse.Namespace) -> int:
     runs = updates.read_runs(history.state_directory())
-    lines = _lines(updates.since(runs, arguments.number), dependencies=arguments.all)
-    for line in lines or ["No updates recorded yet."]:
+    line = None
+    for line in _lines(
+        updates.since(runs, arguments.number), dependencies=arguments.all
+    ):
         print(line)
+    if line is None:
+        print("No updates recorded yet.")
     return 0
 
 
 def _lines(
     runs: list[updates.Run], *, dependencies: bool = False, times: bool = True
-) -> list[str]:
+) -> Iterator[str]:
     """Lay out the updates of the runs, and count the rest. Skip runs without any."""
     blocks = []
     digits = width = 0
@@ -188,18 +215,15 @@ def _lines(
         if rows or counts:
             blocks.append((run.time, rows, ", ".join(counts)))
 
-    lines = []
     for index, (time, rows, counts) in enumerate(blocks):
         if index:
-            lines.append("")
+            yield ""
         if times:
-            lines.append(_minute(time))
+            yield _minute(time)
         for number, source, name, change in rows:
-            row = f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
-            lines.append(row)
+            yield f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
         if counts:
-            lines.append(f"  {'':{digits}}  {counts}")
-    return lines
+            yield f"  {'':{digits}}  {counts}"
 
 
 def _names(items: list[str]) -> str:

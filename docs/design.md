@@ -85,9 +85,12 @@ would look newly installed the next time.
 
 After writing a record, `bumpnotes record` counts the changes by their kind, and
 shows the updates as [`list`](#listing) does without `--all`, so that they can be
-read about right after an update script. The numbers take the whole history. If
-an older record cannot be read, `record` says so, leaves the updates out, and
-still succeeds, because the new record is written by then.
+read about right after an update script. The numbers take the whole history. By
+then, the lock is released and the counts are written, and nothing that goes
+wrong makes `record` fail: if an older record cannot be read, it says so instead
+of showing the updates. The output of two runs at the same time can get mixed up
+if both go to the same place. Letting one wait for the other could hold it off
+for good.
 
 Items are named like `formula:yazi`, `cask:ghostty` and `mise:python@3.15`. For
 mise, the part after `@` is the requested version, which keeps two installed

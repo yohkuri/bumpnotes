@@ -4,6 +4,9 @@ import unittest
 
 from support import HistoryTest
 
+from bumpnotes import history
+from bumpnotes.installed import Reading
+
 
 def formula(version, *, dependency=False):
     return {"version": version, "dependency": dependency}
@@ -205,6 +208,17 @@ class ListTest(HistoryTest):
         path.write_text(path.read_text().replace("upgrade", "removal"))
         result = self.bumpnotes("list", "-n1", status=1)
         self.assertIn(f"{path} is damaged", result.stderr)
+
+    def test_shows_what_comes_before_a_time_it_cannot_show(self):
+        self.install(formula_tool=formula("1"))
+        self.install(formula_tool=formula("2"))
+        items = {"formula:tool": formula("3")}
+        record = history.next_record(self.last, Reading(items=items))
+        assert record
+        # In the time zone of the tests, this is in the year 10000.
+        history.save(self.state, record | {"time": "9999-12-31T20:00:00+00:00"})
+        result = self.bumpnotes("list", status=1)
+        self.assertIn("  1  formula  tool  1 → 2\n", result.stdout)
 
     def test_refuses_a_number_that_is_not_positive(self):
         for number in ("0", "-1", "x"):
