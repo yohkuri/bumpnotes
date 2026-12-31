@@ -132,7 +132,7 @@ def _record(_: argparse.Namespace) -> int:
         # Numbering the updates takes the whole history, and still the lock, so that
         # the last run is this one.
         runs = []
-        if last and record and record["changes"]:
+        if record and record["changes"]:
             try:
                 runs = updates.read_runs(directory)[-1:]
             except (OSError, history.HistoryError) as error:

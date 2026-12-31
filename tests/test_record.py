@@ -288,6 +288,13 @@ class RecordTest(CommandTest):
         output = self.record(warning=f"cannot number the updates: {path} is damaged")
         self.assertEqual(output, "Recorded 1 upgrade.\n")
         self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.1", "1.2")})
+        # The same goes for one that cannot be opened, whoever runs the tests.
+        path.unlink()
+        path.mkdir()
+        self.brew([formula("tool", "1.3")])
+        output = self.record(warning="cannot number the updates: [Errno")
+        self.assertEqual(output, "Recorded 1 upgrade.\n")
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.2", "1.3")})
 
     def test_reads_the_app_of_a_cask_that_updates_itself(self):
         self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])
