@@ -10,6 +10,10 @@ from pathlib import Path
 from bumpnotes import history
 from bumpnotes.installed import Item
 
+# The kinds of change that get a number, and those that list shows or counts.
+UPDATES = {"upgrade", "downgrade"}
+LISTED = UPDATES | {"revision"}
+
 
 class UnknownNumberError(Exception):
     """No update has the number."""
@@ -86,7 +90,7 @@ def _runs(directory: Path) -> Iterator[Run]:
                 item=record["items"][change["item"]],
             )
             for change in changes
-            if change["kind"] in ("upgrade", "downgrade")
+            if change["kind"] in UPDATES
         ]
         revisions = [
             change["item"] for change in changes if change["kind"] == "revision"

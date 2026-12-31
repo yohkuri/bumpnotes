@@ -39,6 +39,9 @@ def main() -> int:
     # keeps ignoring it.
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if isinstance(sys.stdout, TextIOWrapper):
+        # Not every output can hold an arrow.
+        sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(
         prog="bumpnotes",
         description="Read what changed in the software an update just upgraded.",
@@ -92,10 +95,13 @@ def main() -> int:
             arguments = parser.parse_args()
             return arguments.run(arguments)
         finally:
-            sys.stdout.flush()
+            try:
+                sys.stdout.flush()
+            except OSError:
+                _discard_output()
+                raise
     except BrokenPipeError:
         # Whatever read the output, such as head, has seen enough.
-        _discard_output()
         return 1
     except (
         OSError,
@@ -143,9 +149,9 @@ def _record(_: argparse.Namespace) -> int:
     else:
         kinds = Counter(change["kind"] for change in record["changes"])
         counts = (_count(count, kind) for kind, count in kinds.most_common())
-        print(f"Recorded {', '.join(counts)}.")
-        # list leaves the others out as well.
-        if kinds.keys() - {"addition", "removal"}:
+        # If this cannot be written, that is still an error.
+        print(f"Recorded {', '.join(counts)}.", flush=True)
+        if kinds.keys() & updates.LISTED:
             _show_recorded(directory, record["time"])
     return 0
 
@@ -155,17 +161,16 @@ def _show_recorded(directory: Path, time: str) -> None:
 
     The record is written, so nothing here may make the command fail.
     """
-    # This also flushes. If the counts cannot be written, that is still an error.
-    if isinstance(sys.stdout, TextIOWrapper):
-        sys.stdout.reconfigure(errors="replace")
     try:
         # Not just the last one: another run can have followed.
         run = updates.read_run(directory, datetime.fromisoformat(time))
+        lines = _lines([run])
+        # The first one has the time, which is now.
+        next(lines)
     except Exception as error:
-        reason = str(error) if isinstance(error, history.HistoryError) else repr(error)
-        lines = iter([f"The updates cannot be shown: {display.one_line(reason)}"])
-    else:
-        lines = _lines([run], times=False)
+        known = isinstance(error, (OSError, history.HistoryError))
+        reason = display.one_line(str(error) if known else repr(error))
+        lines = [f"The updates cannot be shown: {reason}"]
     try:
         for line in lines:
             print(line)
@@ -181,19 +186,14 @@ def _discard_output() -> None:
 
 def _list(arguments: argparse.Namespace) -> int:
     runs = updates.read_runs(history.state_directory())
-    line = None
-    for line in _lines(
-        updates.since(runs, arguments.number), dependencies=arguments.all
-    ):
+    lines = _lines(updates.since(runs, arguments.number), dependencies=arguments.all)
+    print(next(lines, "No updates recorded yet."))
+    for line in lines:
         print(line)
-    if line is None:
-        print("No updates recorded yet.")
     return 0
 
 
-def _lines(
-    runs: list[updates.Run], *, dependencies: bool = False, times: bool = True
-) -> Iterator[str]:
+def _lines(runs: list[updates.Run], *, dependencies: bool = False) -> Iterator[str]:
     """Lay out the updates of the runs, and count the rest. Skip runs without any."""
     blocks = []
     digits = width = 0
@@ -218,8 +218,7 @@ def _lines(
     for index, (time, rows, counts) in enumerate(blocks):
         if index:
             yield ""
-        if times:
-            yield _minute(time)
+        yield _minute(time)
         for number, source, name, change in rows:
             yield f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
         if counts:

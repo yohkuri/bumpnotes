@@ -738,15 +738,11 @@ class FetchTest(ReleasesTest):
     def test_stops_quietly_when_nobody_reads_on(self):
         self.update("formula:tool", "1", "2")
         self.publish([release("2", "text\n" * 100_000), release("1")])
-        reader, writer = os.pipe()
-        os.close(reader)
-        try:
-            for argument in (1, "--help"):
-                with self.subTest(argument=argument):
-                    result = self.fetch(argument, status=1, stdout=writer)
-                    self.assertEqual(result.stderr, "")
-        finally:
-            os.close(writer)
+        writer = self.unread_pipe()
+        for argument in (1, "--help"):
+            with self.subTest(argument=argument):
+                result = self.fetch(argument, status=1, stdout=writer)
+                self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

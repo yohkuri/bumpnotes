@@ -5,7 +5,6 @@ import unittest
 from support import HistoryTest
 
 from bumpnotes import history
-from bumpnotes.installed import Reading
 
 
 def formula(version, *, dependency=False):
@@ -212,13 +211,25 @@ class ListTest(HistoryTest):
     def test_shows_what_comes_before_a_time_it_cannot_show(self):
         self.install(formula_tool=formula("1"))
         self.install(formula_tool=formula("2"))
-        items = {"formula:tool": formula("3")}
-        record = history.next_record(self.last, Reading(items=items))
-        assert record
+        assert self.last
         # In the time zone of the tests, this is in the year 10000.
-        history.save(self.state, record | {"time": "9999-12-31T20:00:00+00:00"})
+        history.save(self.state, self.last | {"time": "9999-12-31T20:00:00+00:00"})
         result = self.bumpnotes("list", status=1)
         self.assertIn("  1  formula  tool  1 → 2\n", result.stdout)
+
+    def test_shows_what_the_output_can_hold(self):
+        self.install(formula_tool=formula("1"))
+        self.install(formula_tool=formula("2"))
+        self.env["PYTHONIOENCODING"] = "ascii"
+        self.assertIn("  tool  1 ? 2\n", self.run_list())
+
+    def test_says_once_that_the_output_is_full(self):
+        self.install(formula_tool=formula("1"))
+        self.install(formula_tool=formula("2"))
+        result, _ = self.fill_output(0, "list", status=1)
+        self.assertRegex(
+            result.stderr, r"\Abumpnotes: \[Errno \d+\] File too large\n\Z"
+        )
 
     def test_refuses_a_number_that_is_not_positive(self):
         for number in ("0", "-1", "x"):
