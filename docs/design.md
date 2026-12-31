@@ -433,7 +433,8 @@ messages that other commands give.
   for those that were written as a reference, such as `&#8238;`. Only links to
   web pages become links.
 - What has to stay on one line, such as a version, is put on one.
-- A character that the output cannot hold, such as an arrow in ASCII, becomes `?`.
+- A character that the standard output cannot hold, such as an arrow in ASCII,
+  becomes `?`.
 - As the link of an update, only a valid `https` one is shown and opened, and
   none with characters that would be removed. Instead of any other link to a
   release, the page that is known is used. Links in the text of the notes stay

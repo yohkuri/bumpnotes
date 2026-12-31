@@ -267,24 +267,24 @@ class RecordTest(CommandTest):
             return self.record()
 
         install("1.0", "1.0")
-        for number, version in enumerate(("1.1", "1.2", "1.3"), 1):
+        for number, version in enumerate(("1.1", "1.2", "1.3", "1.4"), 1):
             shown = install(version, version)
             self.assertIn(f"  {2 * number}  formula  tool  ", shown)
             listed = self.bumpnotes("list", "-n1").stdout.partition("\n")[2]
             self.assertEqual(shown, "Recorded 2 upgrades.\n" + listed)
         hidden = "    1 dependency change hidden (lib)"
         for versions, lines in (
-            (("1.3", "1.4"), ["Recorded 1 upgrade.", hidden]),
-            (("1.3_1", "1.4"), ["Recorded 1 revision.", "    1 revision (tool)"]),
+            (("1.4", "1.5"), ["Recorded 1 upgrade.", hidden]),
+            (("1.4_1", "1.5"), ["Recorded 1 revision.", "    1 revision (tool)"]),
             (
-                ("1.3_2", "1.5"),
+                ("1.4_2", "1.6"),
                 ["Recorded 1 upgrade, 1 revision.", f"{hidden}, 1 revision (tool)"],
             ),
         ):
             with self.subTest(versions=versions):
                 self.assertEqual(install(*versions).splitlines(), lines)
         # There is nothing to read about what is new.
-        self.assertEqual(install("1.3_2", "1.5", "new"), "Recorded 1 addition.\n")
+        self.assertEqual(install("1.4_2", "1.6", "new"), "Recorded 1 addition.\n")
 
     def test_shows_the_updates_when_only_a_part_was_read(self):
         self.record()
@@ -304,7 +304,7 @@ class RecordTest(CommandTest):
     def test_succeeds_when_an_old_record_cannot_be_read(self):
         self.record()
         self.update("1.1")
-        path = self.files()[0]
+        path = self.files()[0].rename(self.state / "0  old.json")
         # Nobody writes to the pipe, so reading it would not end without the timeout.
         for number, (reason, replace) in enumerate(
             (
@@ -319,6 +319,8 @@ class RecordTest(CommandTest):
             2,
         ):
             with self.subTest(reason=reason):
+                if "Permission" in reason and os.geteuid() == 0:
+                    self.skipTest("root can read every file")
                 path.unlink()
                 replace()
                 self.assertEqual(

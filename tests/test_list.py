@@ -5,6 +5,7 @@ import unittest
 from support import HistoryTest
 
 from bumpnotes import history
+from bumpnotes.installed import Reading
 
 
 def formula(version, *, dependency=False):
@@ -208,20 +209,31 @@ class ListTest(HistoryTest):
         result = self.bumpnotes("list", "-n1", status=1)
         self.assertIn(f"{path} is damaged", result.stderr)
 
-    def test_shows_what_comes_before_a_time_it_cannot_show(self):
+    def test_shows_a_time_that_is_out_of_range_here(self):
         self.install(formula_tool=formula("1"))
         self.install(formula_tool=formula("2"))
-        assert self.last
+        record = history.next_record(
+            self.last, Reading(items={"formula:tool": formula("3")})
+        )
+        assert record
         # In the time zone of the tests, this is in the year 10000.
-        history.save(self.state, self.last | {"time": "9999-12-31T20:00:00+00:00"})
-        result = self.bumpnotes("list", status=1)
-        self.assertIn("  1  formula  tool  1 → 2\n", result.stdout)
+        history.save(self.state, record | {"time": "9999-12-31T20:00:00+00:00"})
+        listed = self.run_list()
+        self.assertIn("  1  formula  tool  1 → 2\n", listed)
+        self.assertTrue(
+            listed.endswith("\n9999-12-31 20:00\n  2  formula  tool  2 → 3\n")
+        )
 
     def test_shows_what_the_output_can_hold(self):
         self.install(formula_tool=formula("1"))
         self.install(formula_tool=formula("2"))
         self.env["PYTHONIOENCODING"] = "ascii"
         self.assertIn("  tool  1 ? 2\n", self.run_list())
+
+    def test_works_where_no_character_can_be_replaced(self):
+        # This encoding only knows how to fail.
+        self.env["PYTHONIOENCODING"] = "idna"
+        self.assertIn("No updates recorded yet.", self.run_list())
 
     def test_says_once_that_the_output_is_full(self):
         self.install(formula_tool=formula("1"))

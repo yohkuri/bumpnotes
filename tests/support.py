@@ -145,7 +145,7 @@ class CommandTest(unittest.TestCase):
         return writer
 
     def fill_output(self, room, *arguments, **options):
-        """Run with an output that is full after this many characters.
+        """Run with an output that is full after this many bytes.
 
         Give the result, and what was written.
         """
@@ -162,7 +162,7 @@ class CommandTest(unittest.TestCase):
                 ),
                 **options,
             )
-        return result, path.read_text().lstrip(" ")
+        return result, path.read_text(errors="replace").lstrip(" ")
 
     @contextlib.contextmanager
     def hold(self):

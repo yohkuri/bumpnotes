@@ -9,6 +9,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import datetime
 from io import TextIOWrapper
 from pathlib import Path
@@ -40,8 +41,10 @@ def main() -> int:
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
     if isinstance(sys.stdout, TextIOWrapper):
-        # Not every output can hold an arrow.
-        sys.stdout.reconfigure(errors="replace")
+        # Not every output can hold an arrow, nor replace it.
+        with suppress(UnicodeError):
+            "".encode(sys.stdout.encoding, "replace")
+            sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(
         prog="bumpnotes",
         description="Read what changed in the software an update just upgraded.",
@@ -169,7 +172,7 @@ def _show_recorded(directory: Path, time: str) -> None:
         next(lines)
     except Exception as error:
         known = isinstance(error, (OSError, history.HistoryError))
-        reason = display.one_line(str(error) if known else repr(error))
+        reason = display.clean(str(error) if known else repr(error))
         lines = [f"The updates cannot be shown: {reason}"]
     try:
         for line in lines:
@@ -181,7 +184,8 @@ def _show_recorded(directory: Path, time: str) -> None:
 
 def _discard_output() -> None:
     """Drop what could not be written. Python would try it again at the end."""
-    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    with open(os.devnull, "wb") as nothing:
+        os.dup2(nothing.fileno(), sys.stdout.fileno())
 
 
 def _list(arguments: argparse.Namespace) -> int:
@@ -398,7 +402,10 @@ def _count(count: int, noun: str) -> str:
 
 
 def _minute(time: datetime) -> str:
-    return f"{time.astimezone():%Y-%m-%d %H:%M}"
+    # At the end of the year 9999, only UTC can be in range.
+    with suppress(OverflowError):
+        time = time.astimezone()
+    return f"{time:%Y-%m-%d %H:%M}"
 
 
 def _change(update: updates.Update) -> str:
