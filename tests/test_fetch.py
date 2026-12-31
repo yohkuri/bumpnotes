@@ -168,18 +168,27 @@ def update(name, old, new, item):
 class SourcesTest(unittest.TestCase):
     def test_goes_from_the_own_source_to_the_homepage(self):
         item = {"repository": "example/recorded", "homepage": "https://tool.example"}
-        own = {"mise:node": "example/own", "formula:tool": "https://own.example"}
+        own = {
+            "mise:node": "example/own",
+            "formula:tool": "https://own.example",
+            "cask:calibre": "https://own.example/{version}",
+        }
 
         def find(name, item=item):
-            source = sources.find(own, update(name, "0.9", "1.0 b", item))
+            source = sources.find(own, update(name, "0.9", "1.0.2 b", item))
             return source.key[0] if source.key else source.url
 
         self.assertEqual(find("mise:node@26"), "example/own")
         self.assertEqual(find("formula:tool"), "https://own.example")
+        self.assertEqual(find("cask:calibre"), "https://own.example/1.0.2%20b")
         self.assertEqual(find("mise:uv@latest"), "astral-sh/uv")
         self.assertEqual(
+            find("cask:inkscape", item | {"repository": None}),
+            "https://inkscape.org/release/",
+        )
+        self.assertEqual(
             find("mise:python@3"),
-            "https://docs.python.org/release/1.0%20b/whatsnew/changelog.html",
+            "https://docs.python.org/release/1.0.2%20b/whatsnew/changelog.html",
         )
         self.assertEqual(find("cask:tool"), "example/recorded")
         self.assertEqual(
@@ -197,6 +206,28 @@ class SourcesTest(unittest.TestCase):
         own = {"cask:tool": "https://{version}.tool.example"}
         source = sources.find(own, update("cask:tool", "1", "other.example/2", {}))
         self.assertIsNone(source.url)
+
+    def test_has_a_repository_or_a_link_for_every_known_project(self):
+        # What is wrong here would only leave the update without a link.
+        for name, known in sources._BUILT_IN.items():
+            with self.subTest(name=name):
+                if "://" not in known:
+                    # With a dot in the first part, it is a link without https://.
+                    self.assertRegex(known, r"\A[\w-]+/[\w.-]+\Z")
+                source = sources.find({}, update(name, "1.0", "1.1", {}))
+                assert source.url
+                self.assertNotIn("{", source.url)
+
+    def test_knows_only_the_projects_of_the_official_taps(self):
+        for tap, repository in (
+            ("homebrew/core", None),
+            (None, None),
+            ("example/tap", "example/poppler"),
+        ):
+            with self.subTest(tap=tap):
+                item = {"tap": tap, "repository": "example/poppler"}
+                key = sources.find({}, update("formula:poppler", "1", "2", item)).key
+                self.assertEqual(key and key[0], repository)
 
     def test_links_to_a_version_that_cannot_be_encoded(self):
         source = sources.find({}, update("mise:python@3", "1", "2\ud800", {}))

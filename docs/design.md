@@ -36,13 +36,18 @@ summaries.
 The source of an item's release notes is the first of these that has one:
 
 1. the user's `sources.toml`
-2. a table built into bumpnotes
+2. a table built into bumpnotes, which leaves out what is from a tap other than
+   Homebrew's own, because that can be something else by the same name
 3. a guess from Homebrew's metadata, which is part of the record
 
+Older records do not say which tap an item is from. It then counts as one from
+Homebrew's own.
+
 The first two name either a GitHub repository or a page to link to. The page is
-for projects without releases on GitHub, or whose release text is only a link to
-a changelog. `{version}` in it stands for the new version. A mise tool goes by
-its name without the requested version:
+for projects without releases on GitHub, or whose release text does not say what
+has changed, such as when it is only a link to a changelog. `{version}` in it
+stands for the new version. A mise tool goes by its name without the requested
+version:
 
 ```toml
 "formula:tool" = "owner/repository"
@@ -105,10 +110,10 @@ list that was read successfully no longer has it. An item whose version could
 not be read for the first record is marked as well, so that it does not look
 like an addition once it can be read.
 
-The record also keeps each item's repository and homepage, so that the notes of
-something removed later can still be found. When that metadata cannot be read,
-formulae are recorded without it, and keep what the previous record had. Casks
-are then undetermined, because the metadata also says which of them update
+The record also keeps each item's repository, homepage and tap, so that the notes
+of something removed later can still be found. When that metadata cannot be
+read, formulae are recorded without it, and keep what the previous record had.
+Casks are then undetermined, because the metadata also says which of them update
 themselves.
 
 Whether a formula is a dependency comes from `installed_on_request`.
