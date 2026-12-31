@@ -24,6 +24,7 @@ def formula(name, version, *, linked=True, opt=None, on_request=True, **urls):
     }
     info = {
         "name": name,
+        "tap": "homebrew/core",
         "homepage": f"https://{name}.example",
         "urls": {key: {"url": url} for key, url in urls.items()},
         "installed": [{"installed_on_request": on_request}],
@@ -36,6 +37,7 @@ def cask(token, version, *, others=(), app=None, updates=None):
     listed = {"token": token, "versions": sorted([version, *others])}
     info = {
         "token": token,
+        "tap": "homebrew/cask",
         "homepage": f"https://github.com/example/{token}",
         "url": f"https://{token}.example/{token}.dmg",
         "installed": version,
@@ -161,6 +163,7 @@ class RecordTest(CommandTest):
             items["formula:tool"],
             {
                 "version": "1.0",
+                "tap": "homebrew/core",
                 "dependency": False,
                 "homepage": "https://tool.example",
                 "repository": "example/tool",
@@ -168,6 +171,7 @@ class RecordTest(CommandTest):
         )
         self.assertTrue(items["formula:library"]["dependency"])
         self.assertIsNone(items["formula:library"]["repository"])
+        self.assertEqual(items["cask:app"]["tap"], "homebrew/cask")
         self.assertEqual(items["cask:app"]["repository"], "example/app")
         self.assertFalse(items["cask:app"]["self_updating"])
 

@@ -11,6 +11,7 @@ from unittest import mock
 from support import ReleasesTest, release
 
 from bumpnotes import cache, checked, display, releases, sources, updates
+from bumpnotes.installed import REPOSITORY
 from bumpnotes.updates import Run, Update
 
 
@@ -171,7 +172,7 @@ class SourcesTest(unittest.TestCase):
         own = {"mise:node": "example/own", "formula:tool": "https://own.example"}
 
         def find(name, item=item):
-            source = sources.find(own, update(name, "0.9", "1.0 b", item))
+            source = sources.find(own, update(name, "0.9", "1.0.2 b", item))
             return source.key[0] if source.key else source.url
 
         self.assertEqual(find("mise:node@26"), "example/own")
@@ -179,7 +180,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(find("mise:uv@latest"), "astral-sh/uv")
         self.assertEqual(
             find("mise:python@3"),
-            "https://docs.python.org/release/1.0%20b/whatsnew/changelog.html",
+            "https://docs.python.org/release/1.0.2%20b/whatsnew/changelog.html",
         )
         self.assertEqual(find("cask:tool"), "example/recorded")
         self.assertEqual(
@@ -200,8 +201,10 @@ class SourcesTest(unittest.TestCase):
 
     def test_has_a_repository_or_a_link_for_every_known_project(self):
         # What is wrong here would only leave the update without a link.
-        for name in sources._BUILT_IN:
+        for name, known in sources._BUILT_IN.items():
             with self.subTest(name=name):
+                if "://" not in known:
+                    self.assertRegex(known, rf"\A{REPOSITORY}\Z")
                 source = sources.find({}, update(name, "1.0", "1.1", {}))
                 assert source.url
                 self.assertTrue(sources.is_link(source.url))
@@ -209,9 +212,23 @@ class SourcesTest(unittest.TestCase):
 
     def test_prefers_the_page_with_the_notes_to_the_homepage(self):
         item = {"repository": None, "homepage": "https://inkscape.example/"}
-        source = sources.find({}, update("cask:inkscape", "1.0", "1.1", item))
-        self.assertEqual(source.url, "https://inkscape.org/release/inkscape-1.1/")
+        change = update("cask:inkscape", "1.0", "1.1", item)
+        source = sources.find({}, change)
+        self.assertEqual(source.url, "https://inkscape.org/release/")
         self.assertIsNone(source.key)
+        own = {"cask:inkscape": "https://own.example/{version}"}
+        self.assertEqual(sources.find(own, change).url, "https://own.example/1.1")
+
+    def test_knows_only_the_projects_of_the_official_taps(self):
+        for tap, repository in (
+            ("homebrew/core", None),
+            (None, None),
+            ("example/tap", "example/poppler"),
+        ):
+            with self.subTest(tap=tap):
+                item = {"tap": tap, "repository": "example/poppler"}
+                key = sources.find({}, update("formula:poppler", "1", "2", item)).key
+                self.assertEqual(key and key[0], repository)
 
     def test_links_to_a_version_that_cannot_be_encoded(self):
         source = sources.find({}, update("mise:python@3", "1", "2\ud800", {}))

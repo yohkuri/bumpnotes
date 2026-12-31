@@ -12,14 +12,14 @@ from bumpnotes.versions import without_revision
 lazy from bumpnotes import changelogs
 
 # A GitHub repository, or a page to link to instead. The second is for projects
-# without releases on GitHub, or whose release text is only a link. The page of a
-# Markdown file on GitHub is read as a changelog.
+# without releases on GitHub, or whose release text does not say what changed. The
+# page of a Markdown file on GitHub is read as a changelog.
 _BUILT_IN = {
     "cask:android-studio": "https://developer.android.com/studio/releases",
     "cask:calibre": "https://calibre-ebook.com/whats-new",
     "cask:docker-desktop": "https://docs.docker.com/desktop/release-notes/",
     "cask:ghostty": "https://ghostty.org/docs/install/release-notes",
-    "cask:inkscape": "https://inkscape.org/release/inkscape-{version}/",
+    "cask:inkscape": "https://inkscape.org/release/",
     "cask:libreoffice": "https://www.libreoffice.org/release-notes/",
     "cask:raycast": "https://www.raycast.com/changelog/macos",
     "cask:tailscale-app": "https://tailscale.com/changelog",
@@ -102,7 +102,10 @@ def find(own: dict[str, str], update: Update) -> Source:
         # name of an npm package can have an "@" of its own.
         name = name.rpartition("@")[0] or name
     new = without_revision(name, update.new["version"])
-    source = own.get(name) or _BUILT_IN.get(name) or item.get("repository")
+    # Another tap can have something else by the same name. Old records have no tap.
+    official = (item.get("tap") or "homebrew/").startswith("homebrew/")
+    built_in = _BUILT_IN.get(name) if official else None
+    source = own.get(name) or built_in or item.get("repository")
     if source and "://" not in source:
         url = f"https://github.com/{source}/releases"
     else:

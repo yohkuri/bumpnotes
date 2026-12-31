@@ -173,6 +173,7 @@ def _formula(listed: dict[str, Any], info: dict[str, Any] | None) -> Item:
     urls = info["urls"]
     return {
         "version": version,
+        "tap": info["tap"],
         "dependency": not any(keg["installed_on_request"] for keg in info["installed"]),
         **_links(
             info["homepage"],
@@ -192,6 +193,7 @@ def _cask(info: dict[str, Any] | None) -> Item:
     return {
         "version": version,
         "build": build,
+        "tap": info["tap"],
         "self_updating": self_updating,
         **_links(info["homepage"], info["url"]),
     }
