@@ -29,6 +29,9 @@ update.
 | `bumpnotes open` | Open the release notes in the browser |
 | `bumpnotes browse` | Pick an update, read its notes, open them in a browser |
 
+`bumpnotes record` ends with what it has recorded, in the form of `list` and with
+the same numbers.
+
 `bumpnotes list` goes back five runs that had updates, and `-n` changes that. It
 only counts the changes to dependencies, and names the first few, unless `--all`
 is given.

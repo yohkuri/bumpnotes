@@ -129,6 +129,15 @@ def _record(_: argparse.Namespace) -> int:
         record = history.next_record(last, reading)
         if record:
             history.save(directory, record)
+        # Numbering the updates takes the whole history, and still the lock, so that
+        # the last run is this one.
+        runs = []
+        if last and record and record["changes"]:
+            try:
+                runs = updates.read_runs(directory)[-1:]
+            except (OSError, history.HistoryError) as error:
+                # Only an older record can be the reason. This one is written.
+                _warn(f"cannot number the updates: {error}")
 
     if reading.undetermined:
         _warn(
@@ -142,45 +151,55 @@ def _record(_: argparse.Namespace) -> int:
         kinds = Counter(change["kind"] for change in record["changes"])
         counts = (_count(count, kind) for kind, count in kinds.most_common())
         print(f"Recorded {', '.join(counts)}.")
+        for line in _lines(runs, times=False):
+            print(line)
     return 0
 
 
 def _list(arguments: argparse.Namespace) -> int:
     runs = updates.read_runs(history.state_directory())
+    lines = _lines(updates.since(runs, arguments.number), dependencies=arguments.all)
+    for line in lines or ["No updates recorded yet."]:
+        print(line)
+    return 0
+
+
+def _lines(
+    runs: list[updates.Run], *, dependencies: bool = False, times: bool = True
+) -> list[str]:
+    """Lay out the updates of the runs, and count the rest. Skip runs without any."""
     blocks = []
     digits = width = 0
-    for run in updates.since(runs, arguments.number):
-        shown = run.visible(dependencies=arguments.all)
+    for run in runs:
         rows = []
-        for update in shown:
+        for update in run.visible(dependencies=dependencies):
             source, _, name = display.one_line(update.name).partition(":")
             rows.append((update.number, source, name, _change(update)))
             digits = max(digits, len(str(update.number)))
             width = max(width, len(name))
         counts = []
-        dependencies = [update.name for update in run.updates if update.dependency]
-        if dependencies and not arguments.all:
-            count = _count(len(dependencies), "dependency change")
-            counts.append(f"{count} hidden ({_names(dependencies)})")
+        hidden = [update.name for update in run.updates if update.dependency]
+        if hidden and not dependencies:
+            count = _count(len(hidden), "dependency change")
+            counts.append(f"{count} hidden ({_names(hidden)})")
         if run.revisions:
             count = _count(len(run.revisions), "revision")
             counts.append(f"{count} ({_names(run.revisions)})")
         if rows or counts:
             blocks.append((run.time, rows, ", ".join(counts)))
-    if not blocks:
-        print("No updates recorded yet.")
-        return 0
 
+    lines = []
     for index, (time, rows, counts) in enumerate(blocks):
         if index:
-            print()
-        print(_minute(time))
+            lines.append("")
+        if times:
+            lines.append(_minute(time))
         for number, source, name, change in rows:
             row = f"  {number:>{digits}}  {source:<7}  {name:<{width}}  {change}"
-            print(row)
+            lines.append(row)
         if counts:
-            print(f"  {'':{digits}}  {counts}")
-    return 0
+            lines.append(f"  {'':{digits}}  {counts}")
+    return lines
 
 
 def _names(items: list[str]) -> str:

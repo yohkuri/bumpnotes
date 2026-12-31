@@ -237,7 +237,57 @@ class RecordTest(CommandTest):
                 "formula:up": ("upgrade", "1.9", "1.10_1"),
             },
         )
-        self.assertIn("3 upgrades", output)
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "Recorded 3 upgrades, 2 downgrades, 1 removal, 1 addition, 1 revision.",
+                "  1  formula  down           2.0 → 1.0  (downgrade)",
+                "  2  formula  past-revision  1.0_2 → 1.0.1",
+                "  3  formula  respelled      1.2-3 → 1.2.3",
+                "  4  formula  to-revision    1.0.1 → 1.0_2  (downgrade)",
+                "  5  formula  up             1.9 → 1.10_1",
+                "     1 revision (revised)",
+            ],
+        )
+
+    def test_shows_only_what_this_run_recorded(self):
+        def install(version, *more):
+            library = formula("lib", version, on_request=False)
+            self.brew([formula("tool", version), library, *more])
+            return self.record().splitlines()
+
+        self.assertEqual(
+            install("1.0"), ["Recorded 3 items to compare with next time."]
+        )
+        install("1.1")
+        # The numbers are those of list.
+        shown = install("1.2")
+        self.assertEqual(
+            shown,
+            [
+                "Recorded 2 upgrades.",
+                "  4  formula  tool  1.1 → 1.2",
+                "     1 dependency change hidden (lib)",
+            ],
+        )
+        self.assertEqual(
+            self.bumpnotes("list", "-n1").stdout.splitlines()[1:], shown[1:]
+        )
+        # There is nothing to read about what is new.
+        self.assertEqual(
+            install("1.2", formula("new", "1.0")), ["Recorded 1 addition."]
+        )
+
+    def test_records_after_an_old_record_it_cannot_read(self):
+        self.record()
+        self.brew([formula("tool", "1.1")])
+        self.record()
+        path = self.files()[0]
+        path.write_text("")
+        self.brew([formula("tool", "1.2")])
+        output = self.record(warning=f"cannot number the updates: {path} is damaged")
+        self.assertEqual(output, "Recorded 1 upgrade.\n")
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.1", "1.2")})
 
     def test_reads_the_app_of_a_cask_that_updates_itself(self):
         self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])
