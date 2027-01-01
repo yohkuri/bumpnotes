@@ -33,9 +33,12 @@ class Process(NamedTuple):
 def processes():
     columns = "pid=,ppid=,pgid=,stat=,command="
     result = subprocess.run(
-        ["ps", "-ax", "-o", columns], capture_output=True, text=True, check=True
+        ["ps", "-ax", "-o", columns], stdout=subprocess.PIPE, check=True
     )
-    return [Process(*line.split(None, 4)) for line in result.stdout.splitlines()]
+    # Any process can have bytes in its arguments that are no text, or that end a line
+    # only in text.
+    lines = (line.decode(errors="replace") for line in result.stdout.splitlines())
+    return [Process(*line.split(None, 4)) for line in lines]
 
 
 class TerminalTest(OpenedTest):

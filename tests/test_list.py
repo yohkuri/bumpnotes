@@ -1,5 +1,6 @@
 """Run bumpnotes list on a made-up history."""
 
+import os
 import unittest
 
 from support import HistoryTest
@@ -242,6 +243,16 @@ class ListTest(HistoryTest):
         self.assertRegex(
             result.stderr, r"\Abumpnotes: \[Errno \d+\] File too large\n\Z"
         )
+
+    def test_works_without_an_output(self):
+        self.install(formula_tool=formula("1.0"))
+        self.install(formula_tool=formula("1.1"))
+        for argument in ("list", "fetch", "--help"):
+            with self.subTest(argument=argument):
+                result = self.bumpnotes(
+                    argument, stdout=None, preexec_fn=lambda: os.close(1)
+                )
+                self.assertEqual(result.stderr, "")
 
     def test_refuses_a_number_that_is_not_positive(self):
         for number in ("0", "-1", "x"):

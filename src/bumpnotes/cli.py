@@ -40,6 +40,9 @@ def main() -> int:
     # keeps ignoring it.
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if sys.stdout is None:
+        # It was closed. print() would drop the output, but not everything else can.
+        sys.stdout = open(os.devnull, "w")
     if isinstance(sys.stdout, TextIOWrapper):
         # Not every output can hold an arrow, nor replace it.
         with suppress(UnicodeError):
