@@ -394,6 +394,13 @@ class RecordTest(CommandTest):
             result, _ = self.fill_output(0, "record", status=1)
             self.assertIn("File too large", result.stderr)
 
+    def test_records_without_an_output(self):
+        self.record()
+        self.brew([formula("tool", "1.1")])
+        result = self.bumpnotes("record", stdout=None, preexec_fn=lambda: os.close(1))
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.changes(), {"formula:tool": ("upgrade", "1.0", "1.1")})
+
     def test_reads_the_app_of_a_cask_that_updates_itself(self):
         self.brew(casks=[cask("app", "1.0", app=("1.2", "7"), updates=True)])
         self.record()
