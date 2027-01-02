@@ -209,25 +209,52 @@ class SourcesTest(unittest.TestCase):
 
     def test_has_a_repository_or_a_link_for_every_known_project(self):
         # What is wrong here would only leave the update without a link.
+        item = {"repository": None}
         for name, known in sources._BUILT_IN.items():
             with self.subTest(name=name):
                 if "://" not in known:
                     # With a dot in the first part, it is a link without https://.
                     self.assertRegex(known, r"\A[\w-]+/[\w.-]+\Z")
-                source = sources.find({}, update(name, "1.0", "1.1", {}))
+                source = sources.find({}, update(name, "1.0", "1.1", item))
                 assert source.url
                 self.assertNotIn("{", source.url)
 
     def test_knows_only_the_projects_of_the_official_taps(self):
-        for tap, repository in (
-            ("homebrew/core", None),
-            (None, None),
-            ("example/tap", "example/poppler"),
+        own = {"repository": "example/poppler"}
+        for item, repository in (
+            (own | {"tap": "homebrew/core"}, None),
+            # From before the tap was recorded.
+            (own, None),
+            (own | {"tap": "example/tap"}, "example/poppler"),
+            # Without a tap.
+            (own | {"tap": None}, "example/poppler"),
         ):
-            with self.subTest(tap=tap):
-                item = {"tap": tap, "repository": "example/poppler"}
+            with self.subTest(item=item):
                 key = sources.find({}, update("formula:poppler", "1", "2", item)).key
                 self.assertEqual(key and key[0], repository)
+        # brew has told nothing about it.
+        for item in ({}, {"version": "2"}):
+            with self.subTest(item=item):
+                source = sources.find({}, update("formula:poppler", "1", "2", item))
+                self.assertIsNone(source.url)
+
+    def test_links_to_no_page_of_a_version_for_a_commit(self):
+        def find(name, version, own=None):
+            item = {"repository": "example/tool"}
+            return sources.find(own or {}, update(name, "1", version, item)).url
+
+        releases = "https://github.com/example/tool/releases"
+        self.assertEqual(find("formula:tmux", "HEAD-1a2b3c4"), releases)
+        self.assertEqual(find("formula:neovim", "HEAD-1a2b3c4_1"), releases)
+        self.assertNotEqual(find("formula:tmux", "3.8b"), releases)
+        # This page is there for every version.
+        self.assertNotEqual(find("formula:poppler", "HEAD-1a2b3c4"), releases)
+        # What the user has set is used as it is.
+        own = {"formula:tmux": "https://own.example/{version}"}
+        self.assertEqual(
+            find("formula:tmux", "HEAD-1a2b3c4", own),
+            "https://own.example/HEAD-1a2b3c4",
+        )
 
     def test_links_to_a_version_that_cannot_be_encoded(self):
         source = sources.find({}, update("mise:python@3", "1", "2\ud800", {}))
