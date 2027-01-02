@@ -41,13 +41,15 @@ The source of an item's release notes is the first of these that has one:
 3. a guess from Homebrew's metadata, which is part of the record
 
 Older records do not say which tap an item is from. It then counts as one from
-Homebrew's own.
+Homebrew's own, unless nothing but the version is known. Homebrew leaves out the
+rest without an error when it does not trust the tap, for example.
 
 The first two name either a GitHub repository or a page to link to. The page is
 for projects without releases on GitHub, or whose release text does not say what
 has changed, such as when it is only a link to a changelog. `{version}` in it
-stands for the new version. A mise tool goes by its name without the requested
-version:
+stands for the new version. A link with it in the built-in table is not used for
+a formula installed from the latest commit, whose version is not that of a
+release. A mise tool goes by its name without the requested version:
 
 ```toml
 "formula:tool" = "owner/repository"

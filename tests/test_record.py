@@ -572,6 +572,20 @@ class RecordTest(CommandTest):
         )
         self.assertEqual(self.versions()["cask:app"], "1.2")
 
+    def test_keeps_what_is_known_when_brew_leaves_a_formula_out(self):
+        # It does so without an error, such as when it does not trust the tap.
+        self.brew([formula("tool", "1.0"), formula("other", "1.0")])
+        self.record()
+        known = self.last()["items"]["formula:tool"]
+        info = json.dumps({"formulae": [], "casks": []})
+        listed = [formula("tool", "1.1"), formula("other", "1.0"), formula("new", "1")]
+        self.brew(listed, info=f"echo '{info}'")
+        self.record()
+        items = self.last()["items"]
+        self.assertEqual(items["formula:tool"], known | {"version": "1.1"})
+        # Which is how the built-in sources can tell that nothing is known.
+        self.assertEqual(items["formula:new"], {"version": "1"})
+
     def test_starts_only_from_a_complete_record(self):
         self.brew([formula("tool", "1.0")], info="exit 1")
         self.record(status=1, warning="has to be complete")

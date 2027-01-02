@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
 from bumpnotes import display, paths
-from bumpnotes.installed import REPOSITORY
+from bumpnotes.installed import REPOSITORY, Item
 from bumpnotes.updates import Update
 from bumpnotes.versions import without_revision
 lazy from bumpnotes import changelogs
@@ -100,6 +100,15 @@ def is_link(url: str) -> bool:
         return False
 
 
+def _is_official(name: str, item: Item) -> bool:
+    """Tell whether this cannot be something else by the same name, from another tap."""
+    if "tap" in item:
+        return (item["tap"] or "").startswith("homebrew/")
+    # Old records have no tap. When the repository is missing as well, brew has never
+    # told anything about it, such as when the tap is not trusted.
+    return name.startswith("mise:") or "repository" in item
+
+
 def _expand(url: str, version: str) -> str:
     return url.replace("{version}", quote(version, safe="", errors="replace"))
 
@@ -111,9 +120,10 @@ def find(own: dict[str, str], update: Update) -> Source:
         # name of an npm package can have an "@" of its own.
         name = name.rpartition("@")[0] or name
     new = without_revision(name, update.new["version"])
-    # Another tap can have something else by the same name. Old records have no tap.
-    official = (item.get("tap") or "homebrew/").startswith("homebrew/")
-    built_in = _BUILT_IN.get(name) if official else None
+    built_in = _BUILT_IN.get(name, "") if _is_official(name, item) else ""
+    if new.startswith("HEAD-") and "{version}" in built_in:
+        # That names a commit, and the page is only there for releases.
+        built_in = ""
     source = own.get(name) or built_in or item.get("repository")
     if source and "://" not in source:
         url = f"https://github.com/{source}/releases"
